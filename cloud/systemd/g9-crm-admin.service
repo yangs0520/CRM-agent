@@ -10,6 +10,8 @@ Group=g9crm
 EnvironmentFile=/etc/g9-crm/crm.env
 # TG_SEND_ENABLED (`sudo g9crm tg send on|off` — kept across setup runs, which rewrite crm.env's false): Telegram approvals
 EnvironmentFile=-/etc/g9-crm/tg-send.env
+# CRM_SEND_DELAY_SECONDS (`sudo g9crm tg send delay <초>`, kit 0.12.11 — no file = 30): a Telegram approval's cancel window
+EnvironmentFile=-/etc/g9-crm/send-delay.env
 # STUDIO_CUSTOMER_PAGES (`sudo g9crm studio pages on|off`, kept across setup runs): the 웹 시안 page approves a draft
 # requested for a customer only while it is true (default off)
 EnvironmentFile=-/etc/g9-crm/studio-pages.env

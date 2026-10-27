@@ -20,6 +20,7 @@ import {
   MAX_PAGE_VIS,
   REQUEST_ID_RE,
   REQUEST_KINDS,
+  SEND_NOW_WEB_ONLY,
   STAGE_TABLE_OLD,
   AUTO_SEARCH_WITHDRAWN,
   STATE_FILES,
@@ -407,7 +408,7 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
     // kit 0.12.10: with the recipient and the Telegram send columns (null for a WhatsApp dispatch)
     recent_decided: [{
       dispatch_id: "dsp-0000", status: "approved", decided_by: "apps-script:owner@example.com", decided_at: at(120),
-      customer: { customer_id: "cus-1", name: XSS_NAME, channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null,
+      customer: { customer_id: "cus-1", name: XSS_NAME, channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null, send_at: null,
     }],
   } satisfies CloudApprovals;
   const summary = {
@@ -505,7 +506,7 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
  * hand, so the VM may still link it), a dispatch the Telegram sender never took.
  */
 const UNLINKED = { buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null, buyer_in_erp: false, buyer_unlinked: false, erp_docs: [] as CloudCustomers["customers"][number]["erp_docs"] };
-const UNSENT = { send_state: null, sent_at: null, send_error: null };
+const UNSENT = { send_state: null, sent_at: null, send_error: null, send_at: null };
 /** A deal's ERP document as customers.json carries it (kit 0.12.9 CloudDealErp): a contract in progress at ERP stage 7 unless given. */
 const erpDoc = (over: Partial<NonNullable<CloudCustomers["deals"][number]["erp"]>>): NonNullable<CloudCustomers["deals"][number]["erp"]> => ({
   kind: "contract", contract_no: null, pi_no: null, status: "진행", received_krw: 0, unpaid_krw: 0, paid_date: null, shipped: false, out_date: null, amount_krw: null, date: null, cars: 1, models: [],
@@ -1021,7 +1022,7 @@ describe("Apps Script manifest and files", () => {
     expect(plain(ctx.MESSAGE_LABELS)).toEqual([...MESSAGE_LABELS]);
     expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "MESSAGE_STAGE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT",
       "BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK", "TEMPLATE_DRAFT", "STUDIO_REQUEST", "STUDIO_PHOTOS",
-      "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS"]);
+      "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS", "DISPATCH_CANCEL"]);
     // kit 0.12.6 review: the old-screen refusal of DEAL_STAGE · DEAL_CREATE is the VM's, word for word
     expect(ctx.STAGE_TABLE_OLD).toBe(STAGE_TABLE_OLD);
     // kit 0.12.9: a deal from an inquiry only, the 견적 from the ERP - the VM's refusals, word for word, and the screen's
@@ -1632,6 +1633,26 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(gcs.json(`requests/${slot}.json`)).toMatchObject({ body: "Hello {{buyer_name}}, see you soon 👍🏻 ✔️" });
   });
 
+  it("kit 0.12.11: [보내기] (send_now) is the dedicated address's - Code.gs refuses it on every kind with the VM's words and writes nothing; DISPATCH_CANCEL carries the dispatch id only", () => {
+    expect(gs.SEND_NOW_WEB_ONLY).toBe(SEND_NOW_WEB_ONLY);
+    const n = gcs.names("requests/").length;
+    for (const r of [
+      { kind: "MESSAGE_DRAFT", customer_id: "cus-4", text: "hello", send_now: true, shown_sha256: "a".repeat(64) },
+      { kind: "BUYER_TG_DRAFT", buyer_code: AE, text: "hello", send_now: true },
+      { kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T04", version: 1, lang: "en", send_now: true, confirm_account: true },
+      { kind: "PROPOSAL_DRAFT", customer_id: "cus-1", inquiry_id: "inq-0001", vis: ["LA123456"], send_now: "yes" },
+      { kind: "MESSAGE_STATE", message_id: "msg-001", state: "done", send_now: 1 },
+    ]) expect(() => gs.submitRequest(r), r.kind).toThrow(SEND_NOW_WEB_ONLY);
+    expect(gcs.names("requests/")).toHaveLength(n);
+    // send_now false or null: an ordinary [승인 요청], nothing of it written
+    const plain = gcs.json(`requests/${gs.submitRequest({ kind: "MESSAGE_DRAFT", customer_id: "cus-4", text: "hello", send_now: false, shown_sha256: "a".repeat(64) })}.json`)!;
+    expect(Object.keys(plain).sort()).toEqual(["actor", "at", "customer_id", "gs_version", "id", "kind", "schema_version", "text"]);
+    const cancel = gcs.json(`requests/${gs.submitRequest({ kind: "DISPATCH_CANCEL", dispatch_id: "draft-tg-02", confirm_account: true })}.json`)!;
+    expect(Object.keys(cancel).sort()).toEqual(["actor", "at", "dispatch_id", "gs_version", "id", "kind", "schema_version"]);
+    expect(cancel).toMatchObject({ kind: "DISPATCH_CANCEL", dispatch_id: "draft-tg-02", actor: OWNER });
+    expect(() => gs.submitRequest({ kind: "DISPATCH_CANCEL" })).toThrow(/발송/);
+  });
+
   it("submitRequest INQUIRY_TEST writes the text and date only; getTest reads state/tests/<id>.json", () => {
     const id = gs.submitRequest({ kind: "INQUIRY_TEST", text: "  쏘렌토 2021\n디젤  ", date: " 2026-10-06 ", note: "ignored", dispatch_id: "d" });
     const req = gcs.json(`requests/${id}.json`)!;
@@ -1800,7 +1821,8 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     // the VM side (build spec Part A · Part C) adds STUDIO_THUMBS · STUDIO_PICKS, photo_picks.json and the texts in the same kit;
     // kit 0.12.5 appends MARK_SET · MARK_CLEAR · MARK_LIST and marks.json on both sides
     expect(plain(gs.REQUEST_KINDS)).toEqual([...REQUEST_KINDS]);
-    expect(plain(gs.REQUEST_KINDS).slice(-6)).toEqual(["MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS"]);
+    // kit 0.12.11 appends DISPATCH_CANCEL ([보내기 취소]) on both sides
+    expect(plain(gs.REQUEST_KINDS).slice(-7)).toEqual(["MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS", "DISPATCH_CANCEL"]);
     expect(plain(gs.STATE_FILES)).toEqual({ ...STATE_FILES });
     expect(STATE_FILES.marks).toBe("state/marks.json");
     expect(CUSTOMER_PAGES_OFF_TEXT).toBe(PAGES_OFF);
@@ -2161,11 +2183,11 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       approvals: {
         ...st.approvals,
         recent_decided: [
-          { dispatch_id: "dsp-0010", status: "approved", decided_by: by, decided_at: at(3), customer: tg, send_state: "sent", sent_at: at(2), send_error: null },
-          { dispatch_id: "dsp-0011", status: "approved", decided_by: by, decided_at: at(4), customer: tg, send_state: "failed", sent_at: null, send_error: PRIVACY },
-          { dispatch_id: "dsp-0012", status: "approved", decided_by: by, decided_at: at(5), customer: tg, send_state: "queued", sent_at: null, send_error: null },
+          { dispatch_id: "dsp-0010", status: "approved", decided_by: by, decided_at: at(3), customer: tg, send_state: "sent", sent_at: at(2), send_error: null, send_at: null },
+          { dispatch_id: "dsp-0011", status: "approved", decided_by: by, decided_at: at(4), customer: tg, send_state: "failed", sent_at: null, send_error: PRIVACY, send_at: null },
+          { dispatch_id: "dsp-0012", status: "approved", decided_by: by, decided_at: at(5), customer: tg, send_state: "queued", sent_at: null, send_error: null, send_at: at(5) },
           // a customer the 대화 tab does not have: no [대화] (it would open another customer's)
-          { dispatch_id: "dsp-0013", status: "rejected", decided_by: by, decided_at: at(6), customer: { customer_id: "cus-gone", name: "Old Buyer", channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null },
+          { dispatch_id: "dsp-0013", status: "rejected", decided_by: by, decided_at: at(6), customer: { customer_id: "cus-gone", name: "Old Buyer", channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null, send_at: null },
           ...st.approvals.recent_decided,
           // a VM before the review: no recipient, no send columns
           { dispatch_id: "dsp-0014", status: "approved", decided_by: by, decided_at: at(200) } as never,
@@ -3624,7 +3646,9 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const thread = page.locator("section.thread");
       const bubble = (id: string) => thread.locator(`[data-dispatch-bubble="${id}"]`);
       expect(await bubble("draft-tg-02").getAttribute("data-send-state")).toBe("queued");
-      expect(await bubble("draft-tg-02").locator(".bmeta").textContent()).toBe("직접 작성 · 보낼 차례 · 11:30");
+      // kit 0.12.11: a queued send carries [보내기 취소] (the Apps Script screen's user is an approver)
+      expect(await bubble("draft-tg-02").locator(".bmeta").textContent()).toBe("직접 작성 · 보낼 차례 · 11:30보내기 취소");
+      expect(await bubble("draft-tg-02").locator('button[data-act="send-cancel"]').count()).toBe(1);
       expect(await bubble("draft-tg-03").locator(".bmeta").textContent()).toBe("직접 작성 · 보내는 중 · 11:20");
       // sent and delivered back by the Business bot: the company account's copy (msg-109) stands for it - one bubble, not two
       expect(await bubble("draft-tg-01").count()).toBe(0);
@@ -3690,6 +3714,60 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const bubble = page.locator('section.thread [data-dispatch-bubble="draft-tg-01"]');
       expect(await bubble.getAttribute("data-send-state")).toBe("sent");
       expect(await bubble.locator(".bmeta").textContent()).toBe("직접 작성 · 보냄 · 11:45");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.11 on the Apps Script screen: no [보내기] (composers, the template dialog - two steps there); a queued Telegram send says '보낼 차례 (n초)' while its cancel window lasts and [보내기 취소] → DISPATCH_CANCEL (Code.gs) → 보내기를 취소했습니다", async () => {
+    const st = kit012State();
+    const at = (s: number) => new Date(FIXTURE_NOW.getTime() + s * 1000).toISOString();
+    // draft-tg-02 approved 5 s ago on the dedicated address: 25 s of its window left (the page's clock stands at the fixture's time)
+    const decided = { dispatch_id: "draft-tg-02", status: "approved", decided_by: `web:${OWNER}`, decided_at: at(-5), customer: { customer_id: "cus-4", name: TG_NAME, channel: "telegram" }, send_state: "queued", sent_at: null, send_error: null, send_at: at(25) } as const;
+    seed(gcs, {
+      ...st,
+      approvals: { ...st.approvals, recent_decided: [decided, ...st.approvals.recent_decided] },
+      customers: { ...st.customers, dispatches: st.customers.dispatches.map((d) => (d.dispatch_id === "draft-tg-02" ? { ...d, send_at: at(25) } : d)) },
+    });
+    const { page, problems } = await open(1440);
+    try {
+      // 최근 결정: the wait, [보내기 취소] (the Apps Script screen's user is an approver), no 'web:' made up into a name
+      const item = page.locator('li[data-decided="draft-tg-02"]');
+      expect(await item.locator(".send").textContent()).toBe("보낼 차례 (25초)");
+      expect(await item.locator(".send").getAttribute("data-send-at")).toBe(at(25));
+      expect(await item.locator('button[data-act="send-cancel"]').isVisible()).toBe(true);
+      expect(await page.locator('li[data-decided] button[data-act="send-cancel"]').count()).toBe(1);
+      // 대화: [승인 요청] only - in the composer and the template dialog; the queued bubble with its wait and [보내기 취소]
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      const thread = page.locator("section.thread");
+      expect(await thread.locator(".winline").textContent()).toBe(TG_COMPOSER_ON);
+      expect(await page.locator('[data-act="send-now"]').count()).toBe(0);
+      expect(await thread.locator('[data-dispatch-bubble="draft-tg-02"] .bmeta').textContent()).toBe("직접 작성 · 보낼 차례 (25초) · 11:30보내기 취소");
+      await thread.locator('button[data-act="template"]').click();
+      const dlg = page.locator('dialog#dlg[data-kind="template"]');
+      await dlg.locator('[data-tpl="T04"] input').click();
+      expect(await dlg.locator('button[data-act="tpl-send"]').count()).toBe(1);
+      expect(await dlg.locator('[data-act="send-now"]').count()).toBe(0);
+      expect(await dlg.locator("[data-now-account]").count()).toBe(0);
+      await dlg.locator(".dlg-foot button", { hasText: "취소" }).click();
+      await buyerMode(page);
+      await page.click(`#buyerList button.contact[data-buyer="${AE}"]`);
+      const composer = page.locator('.composer[data-composer="buyer"]');
+      expect(await composer.locator('button[data-act="draft"], #draftSend').count()).toBeGreaterThan(0);
+      expect(await composer.locator('[data-act="send-now"]').count()).toBe(0);
+      expect(await composer.locator(".winline").textContent()).not.toContain("[보내기]");
+      // [보내기 취소] from 최근 결정: DISPATCH_CANCEL with the dispatch id only, answered → the toast
+      await page.click('nav button[data-tab="approvals"]');
+      await item.locator('button[data-act="send-cancel"]').click();
+      await item.locator(".status.wait").waitFor();
+      const req = lastReq();
+      expect(Object.keys(req).sort()).toEqual(["actor", "at", "dispatch_id", "gs_version", "id", "kind", "schema_version"]);
+      expect(req).toMatchObject({ kind: "DISPATCH_CANCEL", dispatch_id: "draft-tg-02", actor: OWNER });
+      answer(req);
+      await page.waitForFunction(() => /보내기를 취소했습니다 — 보내지 않습니다/.test(document.getElementById("toast")?.textContent ?? ""), null, { timeout: 5000 });
+      expect(await item.locator('button[data-act="send-cancel"]').isDisabled()).toBe(true);
       expect(problems).toEqual([]);
     } finally {
       await page.close();

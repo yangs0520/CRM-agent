@@ -76,7 +76,7 @@ import { MessageClassifier } from "./messages/log.js";
 import { applyModel, exportForLabeling, importLabels, trainFromLog } from "./messages/dataset.js";
 import { ConfigError, describeAccount, describeWebhookMode, webhookConfigFromEnv, workerConfigFromEnv } from "./whatsapp/config.js";
 import { startWebhookServer } from "./whatsapp/webhook-server.js";
-import { TG_WEBHOOK_PATH, tgWebhookConfigFromEnv, tgWebhookUrlFromEnv, tgWorkerConfigFromEnv } from "./telegram/config.js";
+import { sendDelayFromEnv, TG_WEBHOOK_PATH, tgWebhookConfigFromEnv, tgWebhookUrlFromEnv, tgWorkerConfigFromEnv } from "./telegram/config.js";
 import { startTgWebhookServer } from "./telegram/webhook-server.js";
 import { TelegramRepository } from "./storage/telegram.js";
 import { TgBotApi } from "./telegram/bot-api.js";
@@ -208,7 +208,9 @@ commands:
                                   CRM_X5_URL = X5 lot lookup (POST /x5/lots, Google ID token); CRM_MQ_STATUS_FILE =
                                   JSON status for g9crm status. Buyers (0.10.0): ERP_DRIVE_FOLDER = the ERP day-close
                                   ledger folder (imported when due or on ERP_SYNC; state/buyers.json), buyer links
-                                  re-applied every 5 min; TG_SEND_ENABLED=true allows Telegram drafts and approvals;
+                                  re-applied every 5 min; TG_SEND_ENABLED=true allows Telegram drafts and approvals
+                                  (CRM_SEND_DELAY_SECONDS, default 30: an approved one waits that long - its cancel
+                                  window - before the tg-user sender takes it; 0 = at once);
                                   STUDIO_CUSTOMER_PAGES=true allows customer photo page requests (default off - the
                                   admin screen then approves no customer's draft either). Thumbnails (0.12.4): with
                                   CRM_X5_URL the collector's thumbnails of STUDIO_THUMBS jobs are fetched beside the
@@ -408,8 +410,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       case "admin": {
         const port = Number(values.port ?? DEFAULT_PORT);
         if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`invalid --port ${values.port}`);
-        // Telegram approvals only while TG_SEND_ENABLED (tg-send.env) is true
+        // Telegram approvals only while TG_SEND_ENABLED (tg-send.env) is true; kit 0.12.11: each waits out its cancel window
+        // (CRM_SEND_DELAY_SECONDS - send-delay.env) before the sender takes it
         const telegramSend = telegramSendFromEnv(env);
+        const sendDelaySeconds = sendDelayFromEnv(env);
         const { db, location } = await openDb(values.pglite, env);
         await migrate(db);
         const repo = new CrmRepository(db);
@@ -417,7 +421,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         const server = await startAdminServer(new SettingsStore(db, location), {
           host: values.host,
           port,
-          approvals: new DispatchApprovals(repo, undefined, { telegramSend }),
+          approvals: new DispatchApprovals(repo, undefined, { telegramSend, sendDelaySeconds }),
           activeFingerprint: () => repo.latestEmbedderFingerprint(),
           messages: new MessageRepository(db),
           webDrafts: drafts.flow,
@@ -791,8 +795,10 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   const tokenUrl = endpoint(env.CRM_GCE_METADATA_URL, GCE_METADATA_TOKEN_URL, "CRM_GCE_METADATA_URL");
   const approvers = parseApprovers(env.CRM_CLOUD_APPROVERS);
   if (!approvers.length) console.error("crm: CRM_CLOUD_APPROVERS is empty - every request from the Apps Script screen is refused");
-  // Telegram drafts and approvals from the screen only while TG_SEND_ENABLED (tg-send.env) is true
+  // Telegram drafts and approvals from the screen only while TG_SEND_ENABLED (tg-send.env) is true; kit 0.12.11: an
+  // approved one waits CRM_SEND_DELAY_SECONDS (send-delay.env, default 30) for a [보내기 취소] before the sender takes it
   const telegramSend = telegramSendFromEnv(env);
+  const sendDelaySeconds = sendDelayFromEnv(env);
   // kit 0.12.9: the ERP's documents link and move open deals unless CRM_ERP_AUTO_STAGE=off (erp/deal-stages.ts)
   const erpAutoStage = erpAutoStageFromEnv(env);
   // kit 0.12.10: every new customer inquiry searched by itself and stored, unless CRM_AUTO_SEARCH=off (cloud/bridge.ts)
@@ -843,7 +849,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     const wake = new SyncWake();
     const bridge = new CloudBridge(db, {
       // kit 0.12.8: a search a person runs asks X5 for its hits' photos over the same thumbnail source
-      store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null, thumbs: thumbSource }), telegramSend, erp, studio: studio.flow, signal: stop.signal,
+      store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null, thumbs: thumbSource }), telegramSend, sendDelaySeconds, erp, studio: studio.flow, signal: stop.signal,
       thumbs: { available: !!fetcher, off: fetcher ? null : THUMBS_OFF }, mirror, erpAutoStage, autoSearch,
     });
     const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);
@@ -877,7 +883,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     ticker = setInterval(writeStatus, 10_000);
     ticker.unref();
     const searchLine = [live ? `MQ ${live.target}` : null, aaa ? `gs://${aaaBucket}/norm/ (시험 대역${live ? ", 대신" : ""})` : null].filter(Boolean).join(" → ") || "연결 전";
-    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, ERP 거래 단계 ${erpAutoStage ? "자동" : "제안만(CRM_ERP_AUTO_STAGE=off)"}, 새 문의 자동 탐색 ${autoSearch ? "켜짐" : "꺼짐(CRM_AUTO_SEARCH=off)"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"}, 썸네일 ${fetcher ? "켜짐" : x5 ? "꺼짐(CRM_THUMBS=off)" : "꺼짐(X5 없음)"}, 전용 주소 ${webServer && web ? `웹 API :${web.port} (Firebase ${web.project})` : "꺼짐"} (Ctrl+C to stop)`);
+    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, ERP 거래 단계 ${erpAutoStage ? "자동" : "제안만(CRM_ERP_AUTO_STAGE=off)"}, 새 문의 자동 탐색 ${autoSearch ? "켜짐" : "꺼짐(CRM_AUTO_SEARCH=off)"}, Telegram 발송 ${telegramSend ? `켜짐(취소 창 ${sendDelaySeconds}초)` : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"}, 썸네일 ${fetcher ? "켜짐" : x5 ? "꺼짐(CRM_THUMBS=off)" : "꺼짐(X5 없음)"}, 전용 주소 ${webServer && web ? `웹 API :${web.port} (Firebase ${web.project})` : "꺼짐"} (Ctrl+C to stop)`);
     const thumbLoop = fetcher ? runThumbLoop(fetcher, { signal: stop.signal }) : Promise.resolve();
     await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal, log: passLog, wake });
     await thumbLoop;

@@ -77,6 +77,15 @@
  * from (DEAL_NEEDS_INQUIRY without one); DEAL_EDIT no longer takes pi_no · pi_amount (PI_FROM_ERP - the 견적 and the
  * contract come from the ERP); a deal on hold or cancelled moves by hand only (DealRepository.moveStage).
  *
+ * Kit 0.12.11 (owner 2026-10-26 ① "발송 승인키 … 자동 인증 발송", PRD R18 A plan - docs/SEND_APPROVAL_REVIEW.md §4-1):
+ * [보내기] - MESSAGE_DRAFT · BUYER_TG_DRAFT · TEMPLATE_DRAFT with send_now from an approver on the dedicated address
+ * (the Firebase token is the approval's proof; the Apps Script screen keeps its two steps - SEND_NOW_WEB_ONLY): the draft
+ * as [승인 요청] makes it, and - when the VM's text is the one the screen showed (shown_sha256) - its approval in the same
+ * pass, every gate as on the card (decided_by web:<address>, note SEND_NOW_NOTE); a vehicle proposal stays two steps
+ * (SEND_NOW_PROPOSAL), a WhatsApp customer gets nothing (SEND_NOW_WHATSAPP). What the dedicated address sends is
+ * recorded as web:<address> (gap G3; apps-script:<address> for the Apps Script screen). DISPATCH_CANCEL - [보내기 취소]
+ * of an approved Telegram send the sender has not taken (every Telegram approval waits `sendDelaySeconds` first, Q178).
+ *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
  * and the customer's own names masked - stored, WhatsApp profile and Telegram names and the linked buyer's names,
  * messages/aliases.ts; an approval card's inquiry text with its inquirer's names and its recipient's); numbers and
@@ -99,6 +108,7 @@ import { erpDealSync } from "../erp/deal-stages.js";
 import { dealRefs, docHolder, docNumber, readDocs } from "../erp/docs.js";
 import { PI_NO_RE } from "../erp/ledger.js";
 import {
+  ACCOUNT_CONFIRM_REQUIRED,
   BUYER_PROPOSAL_WITHDRAWN,
   buyerProposalWithdrawn,
   checkDraftText,
@@ -170,7 +180,7 @@ import { effectiveStage, MessageStageRepository } from "../storage/message-stage
 import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState, type StoredMessage } from "../storage/messages.js";
 import { CrmRepository, DispatchStateError, inquiryNos, type DispatchRow } from "../storage/repository.js";
 import { SettingsStore } from "../storage/settings.js";
-import { BUYER_WITHDRAWN, buyerWithdrawn, ConsentWithdrawnError, DispatchApprovals, SendUnavailableError, TG_SEND_REFUSED, withdrawnCustomers } from "../v6/approvals.js";
+import { BUYER_WITHDRAWN, buyerWithdrawn, ConsentWithdrawnError, DispatchApprovals, SEND_NOW_NOTE, SendCancelError, SendUnavailableError, TG_SEND_REFUSED, withdrawnCustomers } from "../v6/approvals.js";
 import { buildBuyers, type CloudBuyers } from "./buyers.js";
 import {
   AUTO_ACTOR,
@@ -268,6 +278,7 @@ export const REQUEST_KINDS = [
   "INQUIRY_SEARCH",
   "PROPOSAL_DRAFT",
   "SEARCH_THUMBS",
+  "DISPATCH_CANCEL",
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -281,6 +292,46 @@ export const MESSAGE_LIMIT = 2000;
 export const RECENT_DECIDED = 20;
 /** decided_by / actor prefix of decisions made on the Apps Script screen. */
 export const APPS_SCRIPT_ACTOR = "apps-script:";
+/**
+ * Kit 0.12.11 (gap G3 of docs/SEND_APPROVAL_REVIEW.md): decided_by / actor prefix of what the dedicated screen's web API
+ * wrote (via "web" - the account its Firebase token proved); until 0.12.10 both paths wrote apps-script:.
+ */
+export const WEB_ACTOR = "web:";
+/** The person behind a decided_by / actor of either screen: apps-script:<x> and web:<x> are the same <x>. */
+export const screenPerson = (by: string | null | undefined): string => String(by ?? "").replace(/^(?:apps-script|web):/u, "");
+const SCREEN_ACTOR_RE = /^(?:apps-script|web):/u;
+/**
+ * Two decided_by / actor values of the screens are one person (kit 0.12.11): a request answered by an earlier kit
+ * (apps-script:<x>) and run again now (web:<x>) is the same decision. A name typed on the admin page is never a screen's.
+ */
+export const sameScreenPerson = (a: string | null | undefined, b: string | null | undefined): boolean =>
+  SCREEN_ACTOR_RE.test(a ?? "") && SCREEN_ACTOR_RE.test(b ?? "") && screenPerson(a) === screenPerson(b);
+/** The decided_by / actor a screen request writes: web:<address> for the dedicated address (via "web"), else apps-script:<address>. */
+export const screenActor = (req: Pick<CloudRequest, "via" | "actor">): string => `${req.via === "web" ? WEB_ACTOR : APPS_SCRIPT_ACTOR}${req.actor}`;
+/**
+ * Kit 0.12.11 (owner 2026-10-26 ①, PRD R18 A plan): [보내기] - send_now on a draft of these kinds, from an approver on the
+ * dedicated address only: the VM makes the draft as [승인 요청] does and approves it in the same pass.
+ */
+export const SEND_NOW_KINDS: ReadonlySet<string> = new Set(["MESSAGE_DRAFT", "BUYER_TG_DRAFT", "TEMPLATE_DRAFT"]);
+export { SEND_NOW_NOTE };
+/** send_now from the Apps Script screen (the same text as Code.gs SEND_NOW_WEB_ONLY). */
+export const SEND_NOW_WEB_ONLY = "바로 보내기는 전용 주소(g9-crm.web.app)에서만 — 이 화면은 [승인 요청] → [승인]";
+export const SEND_NOW_PROPOSAL = "차량 제시는 [보내기]가 없습니다 — [차량 제시] 뒤 발송 승인에서 승인하세요";
+export const SEND_NOW_KINDS_ONLY = "[보내기]는 직접 쓴 글 · 바이어 글 · 정형 문구에만 있습니다";
+export const SEND_NOW_WHATSAPP = "WhatsApp 은 발송기가 없습니다 — [승인 요청]으로 올리세요";
+export const SHOWN_SHA_MISSING = "화면에 보인 글의 지문이 없습니다 — 화면을 새로 고친 뒤 다시 누르세요";
+/** The VM's text differs from what the screen showed (shown_sha256): the draft waits on the 발송 승인 card. */
+export const SEND_NOW_DIFFERS = "화면에 보인 글과 VM 이 만든 글이 다릅니다 — 발송 승인에서 확인하세요";
+/** A [보내기] whose draft was made but not approved now: the result line (the request itself is done). */
+export const sendNowHeld = (why: string): string => `초안을 발송 승인에 올렸습니다 — 바로 보내지 못한 까닭: ${why}`;
+/** The same, said again from the database for a [보내기] whose answer was lost and whose draft is not approved. */
+export const SEND_NOW_HELD = "초안을 발송 승인에 올렸습니다 — 바로 보내지 못했습니다(발송 승인에서 확인하세요)";
+const SHA256_RE = /^[0-9a-f]{64}$/u;
+/** A VM slot marked in a render (private-use characters no type holds), turned back into {{slot}} - the screen's form. */
+const SLOT_MARK = ["\uE000", "\uE001"] as const;
+const SLOT_MARK_G = /\uE000([a-z0-9_]+)\uE001/gu;
+/** SHA-256 (hex) of a text as UTF-8 - shown_sha256 and data.screen_sha256. */
+export const textSha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 /** MESSAGE_STAGE (kit 0.12.6): staff's stage of a message, 0 (none of the stages) - 13. */
 export const MESSAGE_STAGE_RANGE_ERROR = `메시지 단계는 0(해당 없음) ~ ${DEAL_STAGE_COUNT} 입니다`;
 /**
@@ -518,6 +569,11 @@ export interface CloudDecided {
   sent_at: string | null;
   /** Why it was not sent (Korean, from the sender; at most 300 characters). */
   send_error: string | null;
+  /**
+   * Kit 0.12.11: a queued one - when the sender may take it (the approval + the cancel window, CRM_SEND_DELAY_SECONDS);
+   * [보내기 취소] (DISPATCH_CANCEL) stops it until the sender takes it. Null otherwise.
+   */
+  send_at: string | null;
 }
 
 export interface CloudState {
@@ -613,8 +669,18 @@ export interface CloudRequest {
    * customer's own (MARK_REF_RE).
    */
   inquiry_id?: string;
-  /** DISPATCH_APPROVE (kit 0.12.0): the approver confirmed that the account in the draft is G9's. */
+  /**
+   * DISPATCH_APPROVE (kit 0.12.0): the approver confirmed that the account in the draft is G9's; kit 0.12.11: also a
+   * draft with send_now (the same tick in the same press).
+   */
   confirm_account?: boolean;
+  /**
+   * Kit 0.12.11 (R18 A plan): MESSAGE_DRAFT · BUYER_TG_DRAFT · TEMPLATE_DRAFT from an approver on the dedicated address
+   * ([보내기]): the draft and its approval in one pass - never from the Apps Script screen (SEND_NOW_WEB_ONLY).
+   */
+  send_now?: true;
+  /** With send_now: SHA-256 (64 hex) of the text the screen showed, the VM's slots as {{slot}} (G9's account {{g9_bank}}). */
+  shown_sha256?: string;
   actor: string;
   at?: string;
   gs_version?: string;
@@ -627,7 +693,8 @@ export interface CloudDone {
   error?: string;
   /**
    * INQUIRY_TEST: the result file (state/tests/<id>.json); STUDIO_THUMBS · SEARCH_THUMBS (kit 0.12.6): the job's state
-   * file; MARK_SET (kit 0.12.5): what was left out (Korean), when any car was.
+   * file; MARK_SET (kit 0.12.5): what was left out (Korean), when any car was; a draft with send_now (kit 0.12.11): why
+   * it was not sent at once (Korean - the draft waits in 발송 승인), none when it was approved.
    */
   result?: string;
   at: string;
@@ -807,13 +874,14 @@ const DECIDED_SEND_STATES: ReadonlySet<string> = new Set(["queued", "sending", "
 
 /**
  * 최근 결정 (CloudDecided, kit 0.12.10): each decision with its first recipient - the stored name, the dispatch's
- * channel (else the customer's) - and the send columns the tg-user sender writes (send_state · sent_at · send_error).
+ * channel (else the customer's) - and the send columns the tg-user sender writes (send_state · sent_at · send_error);
+ * kit 0.12.11: a queued one's send_at (the end of its cancel window).
  */
 async function decidedRows(db: Db, rows: readonly DispatchRow[]): Promise<CloudDecided[]> {
   const ids = rows.map((d) => d.dispatch_id);
   const { rows: cols } = ids.length
-    ? await db.query<{ dispatch_id: string; send_state: string | null; sent_at: Date | string | null; send_error: string | null; name: string | null; customer_channel: string | null; known: boolean }>(
-        `SELECT d.dispatch_id, d.send_state, d.sent_at, d.send_error, c.data->>'name' AS name, c.channel AS customer_channel, c.customer_id IS NOT NULL AS known
+    ? await db.query<{ dispatch_id: string; send_state: string | null; sent_at: Date | string | null; send_error: string | null; next_send_at: Date | string | null; name: string | null; customer_channel: string | null; known: boolean }>(
+        `SELECT d.dispatch_id, d.send_state, d.sent_at, d.send_error, d.next_send_at, c.data->>'name' AS name, c.channel AS customer_channel, c.customer_id IS NOT NULL AS known
            FROM crm_dispatches d LEFT JOIN crm_customers c ON c.customer_id = d.data->'recipient_ids'->>0
           WHERE d.dispatch_id = ANY($1::text[])`,
         [ids],
@@ -832,6 +900,7 @@ async function decidedRows(db: Db, rows: readonly DispatchRow[]): Promise<CloudD
       send_state: r?.send_state && DECIDED_SEND_STATES.has(r.send_state) ? (r.send_state as CloudDecided["send_state"]) : null,
       sent_at: isoOrNull(r?.sent_at ?? null),
       send_error: r?.send_error ? r.send_error.slice(0, 300) : null,
+      send_at: r?.send_state === "queued" && d.status === "approved" ? isoOrNull(r.next_send_at) : null,
     };
   });
 }
@@ -955,6 +1024,9 @@ export type WebUsers = ReadonlyMap<string, Pick<WebUserRow, "role" | "active">>;
  * A screen request as the VM accepts it. `approvers` = CRM_CLOUD_APPROVERS: a request of the Apps Script screen counts
  * only from them; one the web API wrote (via "web", kit 0.12.7) goes by the account's role on the dedicated screen
  * (`web` - a row decides, else an approver is an approver; staff never approve or reject a send, viewers send nothing).
+ * Kit 0.12.11: send_now ([보내기]) only on MESSAGE_DRAFT · BUYER_TG_DRAFT · TEMPLATE_DRAFT, only via "web" and only from
+ * an approver, with shown_sha256 (64 hex) and the optional confirm_account; DISPATCH_CANCEL {dispatch_id} is part of the
+ * send approval (approvers - the Apps Script screen's or the dedicated address's).
  */
 export function checkRequest(raw: unknown, fileId: string, approvers: readonly string[], web?: WebUsers): RequestCheck {
   const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
@@ -964,13 +1036,23 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   if (typeof r.kind !== "string" || !(REQUEST_KINDS as readonly string[]).includes(r.kind)) return { ok: false, error: "알 수 없는 요청 종류입니다" };
   const actor = typeof r.actor === "string" ? r.actor.trim().toLowerCase() : "";
   if (!actor) return { ok: false, error: "승인 권한이 없는 계정입니다" };
+  // kit 0.12.11 ([보내기]): send_now is a draft's own approval - the three draft kinds only
+  const sendNow = r.send_now !== undefined && r.send_now !== null && r.send_now !== false;
+  if (sendNow) {
+    if (r.send_now !== true) return { ok: false, error: "바로 보내기 값이 잘못되었습니다" };
+    if (r.kind === "PROPOSAL_DRAFT") return { ok: false, error: SEND_NOW_PROPOSAL };
+    if (!SEND_NOW_KINDS.has(r.kind)) return { ok: false, error: SEND_NOW_KINDS_ONLY };
+  }
   if (r.via === "web") {
     const access = webAccess(actor, approvers, web?.get(actor));
     if (!access.ok) return { ok: false, error: access.error };
-    const refused = roleRefusal(access.role, r.kind);
+    const refused = roleRefusal(access.role, r.kind, sendNow);
     if (refused) return { ok: false, error: refused };
   } else if (r.via !== undefined || !approvers.includes(actor)) {
     return { ok: false, error: "승인 권한이 없는 계정입니다" };
+  } else if (sendNow) {
+    // the Apps Script screen's actor is a record, not a proof: two steps there ([승인 요청] → [승인])
+    return { ok: false, error: SEND_NOW_WEB_ONLY };
   }
   if (r.note !== undefined && r.note !== null && (typeof r.note !== "string" || r.note.length > MAX_NOTE_CHARS)) return { ok: false, error: `메모는 ${MAX_NOTE_CHARS}자까지입니다` };
   const kind = r.kind as RequestKind;
@@ -978,6 +1060,16 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   if (typeof r.note === "string" && r.note.trim()) out.note = r.note.trim();
   if (typeof r.at === "string") out.at = r.at.slice(0, 40);
   if (typeof r.gs_version === "string") out.gs_version = r.gs_version.slice(0, 40);
+  if (sendNow) {
+    // the fingerprint of what the screen showed (the VM compares its own text with it before it approves)
+    if (typeof r.shown_sha256 !== "string" || !SHA256_RE.test(r.shown_sha256)) return { ok: false, error: SHOWN_SHA_MISSING };
+    out.send_now = true;
+    out.shown_sha256 = r.shown_sha256;
+    if (r.confirm_account !== undefined && r.confirm_account !== null) {
+      if (typeof r.confirm_account !== "boolean") return { ok: false, error: "계좌 확인 값이 잘못되었습니다" };
+      if (r.confirm_account) out.confirm_account = true;
+    }
+  }
   // files and photos travel with a draft from kit 0.13.0 on; an attachment now would be dropped without a word
   if (DRAFT_KINDS.has(kind) && r.attachments !== undefined && r.attachments !== null && !(Array.isArray(r.attachments) && r.attachments.length === 0)) {
     return { ok: false, error: ATTACHMENTS_REFUSED };
@@ -1001,7 +1093,7 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   }
   if (kind === "DEAL_CREATE" || kind === "DEAL_STAGE" || kind === "DEAL_EDIT" || kind === "CUSTOMER_NOTE" || kind === "MESSAGE_DRAFT") return checkDealRequest(r, out);
   if (BUYER_KINDS.has(kind)) return checkBuyerRequest(r, out);
-  if (kind === "DISPATCH_APPROVE" || kind === "DISPATCH_REJECT") {
+  if (kind === "DISPATCH_APPROVE" || kind === "DISPATCH_REJECT" || kind === "DISPATCH_CANCEL") {
     const id = str(r.dispatch_id, 200);
     if (!id) return { ok: false, error: "발송 번호가 없습니다" };
     out.dispatch_id = id;
@@ -1516,6 +1608,11 @@ export interface CloudBridgeOptions {
    * false: both are refused with TG_SEND_REFUSED. Default false.
    */
   telegramSend?: boolean;
+  /**
+   * Kit 0.12.11: the cancel window of a Telegram approval (CRM_SEND_DELAY_SECONDS - the cloud-sync service passes 30
+   * unless it is set); default 0 here (queued for the sender's next pass, as before).
+   */
+  sendDelaySeconds?: number;
   /** The ERP ledger sync (ERP_DRIVE_FOLDER set), ticked every pass and forced by ERP_SYNC; null/absent = off. */
   erp?: ErpSyncLike | null;
   /** The buyer relink runs at most this often (default RELINK_MINUTES; 0 = every pass). */
@@ -1593,7 +1690,7 @@ export class CloudBridge {
     this.crm = new CrmRepository(db);
     this.messages = new MessageRepository(db);
     this.telegramSend = opts.telegramSend === true;
-    this.approvals = new DispatchApprovals(this.crm, () => this.now().toISOString(), { telegramSend: this.telegramSend });
+    this.approvals = new DispatchApprovals(this.crm, () => this.now().toISOString(), { telegramSend: this.telegramSend, sendDelaySeconds: opts.sendDelaySeconds ?? 0 });
     this.inquiries = opts.inquiries ?? new InquiryExporter({ log: this.log });
     this.deals = new DealRepository(db);
   }
@@ -1763,6 +1860,8 @@ export class CloudBridge {
           }
           this.attempts.delete(o.id);
         }
+        // a [보내기] (kit 0.12.11) whose done file was lost: whether it went at once, from its draft (the result line is not kept)
+        else if (result.ok && (await this.sendNowAsked(o.id, o.size))) result = await this.sendNowAgain(o.id);
       } else {
         try {
           result = await this.handle(o.id, o.size);
@@ -1788,6 +1887,25 @@ export class CloudBridge {
       if (result.ok) report.ok += 1;
       else report.rejected += 1;
     }
+  }
+
+  /** Whether a request file is a [보내기] (send_now on a draft) - an answered request's, read again (kit 0.12.11). */
+  private async sendNowAsked(fileId: string, size: number): Promise<boolean> {
+    if (size > MAX_REQUEST_BYTES) return false;
+    const text = await this.opts.store.getText(`${REQUESTS_PREFIX}${fileId}.json`);
+    if (text === null) return false;
+    try {
+      const r = JSON.parse(text) as { kind?: unknown; send_now?: unknown } | null;
+      return r?.send_now === true && typeof r.kind === "string" && SEND_NOW_KINDS.has(r.kind);
+    } catch {
+      return false;
+    }
+  }
+
+  /** The answer of a [보내기] answered before: approved = sent at once, else the draft waits in 발송 승인 (SEND_NOW_HELD). */
+  private async sendNowAgain(id: string): Promise<RequestResult> {
+    const row = await this.crm.getDispatch(`draft-${id}`);
+    return row?.status === "approved" ? { ok: true } : { ok: true, result: SEND_NOW_HELD };
   }
 
   /** The kind a request file names (null when it cannot be read or is not JSON) - an answered request's, read again. */
@@ -1875,8 +1993,11 @@ export class CloudBridge {
 
   /** Run one checked request; an INQUIRY_TEST returns its result file. */
   private async apply(req: CloudRequest): Promise<string | void> {
-    const by = `${APPS_SCRIPT_ACTOR}${req.actor}`;
+    // kit 0.12.11 (gap G3): web:<address> for what the dedicated address sent, apps-script:<address> for the Apps Script screen
+    const by = screenActor(req);
     if (req.kind === "INQUIRY_TEST") return this.inquiryTest(req);
+    // kit 0.12.11 ([보내기]): the draft as [승인 요청] makes it, then its approval in the same pass
+    if (req.send_now === true && SEND_NOW_KINDS.has(req.kind)) return this.sendNow(req, by);
     if (req.kind === "DEAL_CREATE" || req.kind === "DEAL_STAGE" || req.kind === "DEAL_EDIT" || req.kind === "CUSTOMER_NOTE") {
       if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
       try {
@@ -1944,10 +2065,23 @@ export class CloudBridge {
         if (err instanceof DispatchStateError) {
           const row = (await this.crm.listDispatches()).find((d) => d.dispatch_id === id);
           if (!row) throw new Refused("발송이 없습니다");
-          // the same decision by the same person already went through (an answer lost on an earlier pass)
-          if (row.status === want && row.decided_by === by) return;
+          // the same decision by the same person already went through (an answer lost on an earlier pass) - kit 0.12.11: a
+          // decision an earlier kit recorded as apps-script:<x> is the same person's as web:<x>
+          if (row.status === want && (row.decided_by === by || sameScreenPerson(row.decided_by, by))) return;
           throw new Refused(row.status === "approved" ? "이미 승인한 발송입니다" : "이미 반려한 발송입니다");
         }
+        if (err instanceof RangeError) throw new Refused("승인자 계정 이름이 잘못되었습니다");
+        throw err;
+      }
+      return;
+    }
+    if (req.kind === "DISPATCH_CANCEL") {
+      // kit 0.12.11 ([보내기 취소]): an approved Telegram send the sender has not taken yet; one cancelled before is done
+      if (by.length > 80) throw new Refused("승인자 계정 이름이 너무 깁니다 (80자까지)");
+      try {
+        await this.approvals.cancel(req.dispatch_id!, { by });
+      } catch (err) {
+        if (err instanceof SendCancelError) throw new Refused(err.message);
         if (err instanceof RangeError) throw new Refused("승인자 계정 이름이 잘못되었습니다");
         throw err;
       }
@@ -2036,6 +2170,67 @@ export class CloudBridge {
   }
 
   /**
+   * Kit 0.12.11 (owner 2026-10-26 ①, PRD R18 A plan - [보내기]): a draft with send_now from an approver on the dedicated
+   * address (checkRequest). Nothing is made for a customer on another channel (no sender - SEND_NOW_WHATSAPP) or while
+   * Telegram sending is off (TG_SEND_REFUSED); otherwise the draft is made exactly as [승인 요청] makes it (the same
+   * refusals - and a text with G9's account without confirm_account is refused before it, recordDraft), then approved in
+   * the same pass (approveNow). A request run again finds its draft and approves it once.
+   */
+  private async sendNow(req: CloudRequest, by: string): Promise<string | void> {
+    if (by.length > 80) throw new Refused("승인자 계정 이름이 너무 깁니다 (80자까지)");
+    const id = `draft-${req.id}`;
+    if (!(await this.crm.getDispatch(id))) {
+      // a buyer's draft (BUYER_TG_DRAFT, a boilerplate with buyer_code) goes to the buyer's Telegram customer; a customer's
+      // to that customer's channel - one without a sender is refused first, whatever the Telegram switch
+      const customer = req.kind !== "BUYER_TG_DRAFT" && !req.buyer_code && req.customer_id ? await this.crm.getCustomer(req.customer_id) : null;
+      if (customer && customer.channel.trim().toLowerCase() !== "telegram") throw new Refused(SEND_NOW_WHATSAPP);
+      if (!this.telegramSend) throw new Refused(TG_SEND_REFUSED);
+      try {
+        if (req.kind === "MESSAGE_DRAFT") await this.draft(req, by, req.customer_id!);
+        else if (req.kind === "TEMPLATE_DRAFT") await this.templateDraft(req, by);
+        else await this.applyBuyer(req, by);
+      } catch (err) {
+        if (err instanceof TemplateError || err instanceof DraftGateError || err instanceof BuyerLinkError || err instanceof DraftInputError || err instanceof ErpError) {
+          throw new Refused(err.message);
+        }
+        throw err;
+      }
+    }
+    return this.approveNow(req, by, id);
+  }
+
+  /**
+   * The approval of a [보내기]'s draft: only when the text the VM made is the one the screen showed (data.screen_sha256 -
+   * the VM's slots as {{slot}} - against shown_sha256), then DispatchApprovals.approve with every gate as on the card (by
+   * web:<address>, note SEND_NOW_NOTE, confirm_account as ticked; a Telegram send waits out its cancel window). Anything
+   * that stops it leaves the draft on the 발송 승인 card and answers the request done with why (SEND_NOW_DIFFERS,
+   * sendNowHeld); the same person's approval found again (an answer lost) is done.
+   */
+  private async approveNow(req: CloudRequest, by: string, id: string): Promise<string | void> {
+    const decided = (row: DispatchRow): string | void => {
+      if (row.status === "approved" && (row.decided_by === by || sameScreenPerson(row.decided_by, by))) return;
+      return sendNowHeld(row.status === "approved" ? "이미 승인된 발송입니다" : "이미 반려된 발송입니다");
+    };
+    const row = await this.crm.getDispatch(id);
+    if (!row) throw new Error("send-now draft missing");
+    if (row.status !== "pending_approval") return decided(row);
+    const vm = typeof row.screen_sha256 === "string" ? row.screen_sha256 : textSha256(String(row.body ?? ""));
+    if (vm !== req.shown_sha256) return SEND_NOW_DIFFERS;
+    try {
+      await this.approvals.approve(id, { by, note: SEND_NOW_NOTE, confirmAccount: req.confirm_account === true });
+    } catch (err) {
+      if (err instanceof ConsentWithdrawnError || err instanceof SendUnavailableError || err instanceof DraftGateError) return sendNowHeld(err.message);
+      // decided by someone else meanwhile (the card's [승인] · [반려]): as it stands now
+      if (err instanceof DispatchStateError) {
+        const now = await this.crm.getDispatch(id);
+        if (!now) throw err;
+        return decided(now);
+      }
+      throw err;
+    }
+  }
+
+  /**
    * MESSAGE_DRAFT (and BUYER_TG_DRAFT for the buyer's Telegram customer): a dispatch waiting for approval, kind draft
    * (the typed text as its body, no lots), id draft-<request id> so a retried request records nothing new. A Telegram
    * customer: only while TG_SEND_ENABLED is true (else TG_SEND_REFUSED - checked first, with no template wording:
@@ -2083,12 +2278,17 @@ export class CloudBridge {
   private async recordDraft(p: {
     req: CloudRequest; by: string; customer: Customer; body: string; subject: string; buyerCode: string | null; data: Record<string, unknown>;
     erpVids?: readonly string[]; manual?: ManualValues | null; requireAccount?: boolean;
+    /** [보내기] (kit 0.12.11): the text as the screen showed it, when it is not the body (a boilerplate type's VM slots). */
+    screen?: string;
   }): Promise<void> {
     const id = p.customer.customer_id;
     const page = p.data.web_page && typeof p.data.web_page === "object" ? (p.data.web_page as { live_url: string }) : null;
     const { account_included } = await checkDraftText(this.db, p.body, {
       customerId: id, buyerCode: p.buyerCode, erpVids: p.erpVids ?? [], manual: p.manual ?? null, webPage: page, requireAccount: p.requireAccount === true,
     });
+    // [보내기] (kit 0.12.11): G9's account goes out at once only with the tick of the same press - refused before the draft
+    // is made, so pressing again with the tick makes one draft
+    if (p.req.send_now === true && account_included && p.req.confirm_account !== true) throw new DraftGateError(ACCOUNT_CONFIRM_REQUIRED);
     const first = (await firstContacts(this.db, [id])).has(id);
     await this.crm.recordDispatch({
       dispatch_id: `draft-${p.req.id}`,
@@ -2108,6 +2308,8 @@ export class CloudBridge {
       first_contact: first,
       account_included,
       ...(p.req.note ? { note: p.req.note } : {}),
+      // [보내기]: the fingerprint of the text in the screen's form, compared with shown_sha256 before the approval
+      ...(p.req.send_now === true ? { screen_sha256: textSha256(p.screen ?? p.body) } : {}),
     });
   }
 
@@ -2156,7 +2358,13 @@ export class CloudBridge {
     const buyerCode = link?.code ?? null;
     const erpBuyer = link?.in_erp ? link.code : null;
     const values: Record<string, string | null> = { company: COMPANY_NAME };
-    if (vars.includes("buyer_name")) values.buyer_name = (await buyerNameFor(this.db, id, erpBuyer)).name;
+    // where the name comes from: the ERP's the screen shows too, a profile name is a slot the screen leaves to the VM
+    let nameSource: string | null = null;
+    if (vars.includes("buyer_name")) {
+      const name = await buyerNameFor(this.db, id, erpBuyer);
+      values.buyer_name = name.name;
+      nameSource = name.source;
+    }
     let erpVids: string[] = [];
     if (usesErp(vars)) {
       if (!erpBuyer) throw new Refused("이 고객은 ERP 바이어에 연결되어 있지 않습니다 — 먼저 [바이어 연결] 후 그 바이어의 계약 줄을 고르세요");
@@ -2226,8 +2434,17 @@ export class CloudBridge {
       erp_close_date: usesErp(vars) ? await erpCloseDate(this.db) : null,
       ...(Object.keys(manual).length ? { manual } : {}),
     };
+    // [보내기] (kit 0.12.11): the text as the screen showed it - its own edit as sent, else the VM's render with the slots the
+    // screen leaves to the VM as {{slot}} (G9's account always, the name when it is not the ERP buyer's - TEMPLATES-8)
+    let shown: string | undefined;
+    if (req.send_now === true) {
+      const vmSlots = vars.filter((v) => v === "g9_bank" || (v === "buyer_name" && nameSource !== "erp"));
+      shown = req.body ?? renderTemplate(t, lang, { ...values, ...Object.fromEntries(vmSlots.map((v) => [v, `${SLOT_MARK[0]}${v}${SLOT_MARK[1]}`])) })
+        .replace(SLOT_MARK_G, "{{$1}}")
+        .trim();
+    }
     await this.recordDraft({
-      req, by, customer, body, subject: t.name_ko, buyerCode, erpVids, manual, requireAccount: vars.includes("g9_bank"),
+      req, by, customer, body, subject: t.name_ko, buyerCode, erpVids, manual, requireAccount: vars.includes("g9_bank"), screen: shown,
       data: { template, ...(page ? { web_page: { request_id: page.request_id, live_url: page.live_url } } : {}) },
     });
   }
@@ -2883,7 +3100,7 @@ export class CloudBridge {
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Refused("시간 안에 끝나지 않았습니다 — 잠시 뒤 다시 검색하세요")), this.opts.testTimeoutMs ?? TEST_TIMEOUT_MS);
     });
-    const actor = `${APPS_SCRIPT_ACTOR}${req.actor}`.slice(0, 80);
+    const actor = screenActor(req).slice(0, 80);
     const text = redactForLabeling(req.text!);
     let run: Awaited<ReturnType<InquiryExporter["runTest"]>>;
     try {

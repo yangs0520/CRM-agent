@@ -20,6 +20,7 @@
  */
 import type { MarkResult, MarkState, MarkStatus, TrackEvent, TrackEvents, TrackKind } from "../studio/contract.js";
 import type { Db, Queryable } from "./db.js";
+import { notCancelledSql } from "./repository.js";
 
 export type MarkRequestKind = "set" | "clear" | "list";
 export type MarkRequestSource = "dispatch" | "screen" | "deal_end";
@@ -427,9 +428,10 @@ export class MarkRepository {
   /**
    * Vehicle proposals to mark, oldest decision first: approved at or after `since`, of an inquiry the CRM holds and sent
    * to that inquiry's customer (a cluster broadcast of the inquiry to another customer is not the inquirer's demand),
-   * with lots, not a message drafted on the screen, and without a request yet.
+   * with lots, not a message drafted on the screen, and without a request yet. Kit 0.12.11: a Telegram send still inside
+   * its cancel window at `now` waits, and one cancelled before it went ([보내기 취소]) is no proposal.
    */
-  async dispatchesToMark(since: string, limit = 20): Promise<DispatchToMark[]> {
+  async dispatchesToMark(since: string, limit = 20, now = new Date().toISOString()): Promise<DispatchToMark[]> {
     const { rows } = await this.db.query<{ dispatch_id: string; inquiry_id: string; customer_id: string; country: string | null; lot_keys: unknown }>(
       `SELECT d.dispatch_id, d.inquiry_id, i.customer_id, c.country, d.data->'lot_keys' AS lot_keys
          FROM crm_dispatches d JOIN crm_inquiries i ON i.inquiry_id = d.inquiry_id LEFT JOIN crm_customers c ON c.customer_id = i.customer_id
@@ -438,8 +440,9 @@ export class MarkRepository {
           AND (d.data->>'kind') IS DISTINCT FROM 'draft'
           AND d.data->'recipient_ids' @> jsonb_build_array(i.customer_id)
           AND NOT EXISTS (SELECT 1 FROM crm_mark_requests r WHERE r.dispatch_id = d.dispatch_id)
+          AND ${notCancelledSql("d", "$3::timestamptz")}
         ORDER BY d.decided_at, d.dispatch_id LIMIT $2`,
-      [since, limit],
+      [since, limit, now],
     );
     const keys = [...new Set(rows.flatMap((r) => (Array.isArray(r.lot_keys) ? r.lot_keys.filter((k): k is string => typeof k === "string") : [])))];
     const vis = new Map<string, string | null>();

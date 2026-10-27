@@ -244,8 +244,12 @@ export class CRMAgent {
     const [events, dispatches, lots] = await Promise.all([this.repo.listAllFeedback(), this.repo.listDispatches(), this.repo.listLots()]);
     const lotNode = new Map(lots.filter((v) => v.node_ids?.d && !isMissingChainNode(v.node_ids.d)).map((v) => [v.vehicle_id, v.node_ids!.d!]));
     for (const c of state.vehicle_clusters) for (const k of c.member_lot_keys) lotNode.set(k, c.node_id);
-    // only approved dispatches went out; pending and rejected plans say nothing about precision
-    const plans = dispatches.filter((d) => d.status === "approved").map((d) => ({ recipient_ids: (d.recipient_ids as string[]) ?? [], lot_keys: (d.lot_keys as string[]) ?? [] }));
+    // only approved dispatches went out; pending and rejected plans say nothing about precision - nor (kit 0.12.11) a
+    // Telegram send cancelled before it went ([보내기 취소])
+    const cancelled = await this.repo.cancelledDispatchIds();
+    const plans = dispatches
+      .filter((d) => d.status === "approved" && !cancelled.has(d.dispatch_id))
+      .map((d) => ({ recipient_ids: (d.recipient_ids as string[]) ?? [], lot_keys: (d.lot_keys as string[]) ?? [] }));
     return feedbackReport(events, state, plans, lotNode, await this.releaseId(), this.now(), cfg);
   }
 

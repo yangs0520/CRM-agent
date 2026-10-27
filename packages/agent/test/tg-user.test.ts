@@ -26,7 +26,8 @@ import {
   type TgUserCommand,
   type TgUserLockConnection,
 } from "../src/telegram/user/cli.js";
-import { ConsentWithdrawnError, DispatchApprovals, withdrawnCustomers } from "../src/v6/approvals.js";
+import { ConsentWithdrawnError, DispatchApprovals, SEND_CANCEL_NOTHING, SEND_CANCEL_TOO_LATE, SEND_CANCELLED, SendCancelError, withdrawnCustomers } from "../src/v6/approvals.js";
+import { sendDelayFromEnv } from "../src/telegram/config.js";
 import {
   DEFAULT_TG_CONTACTS_INTERVAL_HOURS,
   DEFAULT_TG_SEND_DAILY_MAX,
@@ -49,7 +50,7 @@ import {
   TgSender,
 } from "../src/telegram/user/sender.js";
 import { runTgUserLoop, TgUserService } from "../src/telegram/user/service.js";
-import { businessLink, formatTgAccountStatus, missingEchoes, readTgAccountStatus, tgBotChecks, TG_STATUS_STALE_MS } from "../src/telegram/user/status.js";
+import { businessLink, formatTgAccountStatus, missingEchoes, readTgAccountStatus, sendCounts, tgBotChecks, TG_STATUS_STALE_MS } from "../src/telegram/user/status.js";
 import { ConfigError } from "../src/whatsapp/config.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 import { businessConnectionObject, businessMessage, BUYER, OWNER, tgJson } from "./helpers/tg.js";
@@ -838,6 +839,88 @@ describe("sender", () => {
     expect(await s.run(ACCOUNT.user_id)).toMatchObject({ sent: 1 });
     expect(waits).toEqual([]);
     expect(api.sent).toHaveLength(2);
+  });
+});
+
+// ------------------------------------------------------------------ kit 0.12.11: the cancel window (Q178 가)
+
+describe("the cancel window of a Telegram approval (kit 0.12.11 - CRM_SEND_DELAY_SECONDS, DISPATCH_CANCEL)", () => {
+  /** A draft waiting for approval (as the screen's [승인 요청] or [보내기] makes it). */
+  const pending = (id: string, channel = "telegram") =>
+    crm.recordDispatch({
+      dispatch_id: id, inquiry_id: null, channel, created_at: "2026-10-15T02:59:00Z", kind: "draft", subject: "직접 작성", body: BODY, recipient_ids: ["CTG-test0101"],
+      lot_keys: [], items: [], currency: null, drafted_by: "web:owner@example.test",
+    });
+  const data = async (id: string) => (await db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_dispatches WHERE dispatch_id = $1", [id])).rows[0]!.data;
+
+  it("reads CRM_SEND_DELAY_SECONDS: 30 when unset, 0-600, anything else stops the service", () => {
+    expect([sendDelayFromEnv({}), sendDelayFromEnv({ CRM_SEND_DELAY_SECONDS: "" }), sendDelayFromEnv({ CRM_SEND_DELAY_SECONDS: " 0 " }), sendDelayFromEnv({ CRM_SEND_DELAY_SECONDS: "600" })]).toEqual([30, 30, 0, 600]);
+    for (const bad of ["601", "-1", "1.5", "thirty"]) expect(() => sendDelayFromEnv({ CRM_SEND_DELAY_SECONDS: bad }), bad).toThrow(new ConfigError("CRM_SEND_DELAY_SECONDS must be an integer between 0 and 600"));
+  });
+
+  it("an approval waits its window (next_send_at = approval + n s): the sender takes it only after; until then [보내기 취소] ends it for good - by whom in the dispatch, never sent, done again as done", async () => {
+    await recipient();
+    const approvals = new DispatchApprovals(crm, () => clock.toISOString(), { telegramSend: true, sendDelaySeconds: 30 });
+    await pending("draft-win01");
+    await pending("draft-win02");
+    await approvals.approve("draft-win01", { by: "web:owner@example.test", note: "바로 보내기 — 전용 주소 로그인" });
+    await approvals.approve("draft-win02", { by: "apps-script:owner@example.test" });
+    expect(await row("draft-win01")).toMatchObject({ send_state: "queued", next_send_at: new Date(clock.getTime() + 30_000).toISOString() });
+    const api = new FakeApi();
+    // inside the window: nothing goes
+    advance(29_000);
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ sent: 0, failed: 0 });
+    expect(api.sent).toEqual([]);
+    // cancelled inside it
+    expect(await approvals.cancel("draft-win01", { by: "web:owner@example.test" })).toBe("cancelled");
+    expect(await row("draft-win01")).toMatchObject({ send_state: "failed", send_error: SEND_CANCELLED });
+    expect(await data("draft-win01")).toMatchObject({ send_cancelled_by: "web:owner@example.test", send_cancelled_at: clock.toISOString() });
+    // the same request again (an answer lost): done; the approval itself stays (who approved, when)
+    expect(await approvals.cancel("draft-win01", { by: "web:owner@example.test" })).toBe("already");
+    expect((await crm.getDispatch("draft-win01"))).toMatchObject({ status: "approved", decided_by: "web:owner@example.test", decision_note: "바로 보내기 — 전용 주소 로그인" });
+    // after the window: the other one goes, the cancelled one never
+    advance(2_000);
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ sent: 1, failed: 0 });
+    expect(api.sent.map((x) => x.randomId)).toEqual([stableLong("draft-win02")]);
+    advance(3_600_000);
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ sent: 0 });
+    expect((await row("draft-win01")).send_state).toBe("failed");
+    // sent: too late; the status line counts no cancel as a failure
+    await expect(approvals.cancel("draft-win02", { by: "web:owner@example.test" })).rejects.toThrow(new SendCancelError(SEND_CANCEL_TOO_LATE));
+    expect(await sendCounts(db, clock)).toEqual({ sent_today: 1, queued: 0, failed_24h: 0 });
+  });
+
+  it("[보내기 취소] only for an approved Telegram send the sender has not taken: sending · sent too late, pending · WhatsApp · rejected · failed nothing to cancel", async () => {
+    await recipient();
+    const approvals = new DispatchApprovals(crm, () => clock.toISOString(), { telegramSend: true, sendDelaySeconds: 30 });
+    await dispatch({ id: "d-sending", state: "sending" });
+    await dispatch({ id: "d-failed", state: "failed" });
+    await pending("draft-pend01");
+    await pending("draft-wa01", "whatsapp");
+    await approvals.approve("draft-wa01", { by: "kim" });
+    await pending("draft-rej01");
+    await approvals.reject("draft-rej01", { by: "kim" });
+    await expect(approvals.cancel("d-sending", { by: "kim" })).rejects.toThrow(SEND_CANCEL_TOO_LATE);
+    for (const id of ["d-failed", "draft-pend01", "draft-wa01", "draft-rej01"]) await expect(approvals.cancel(id, { by: "kim" }), id).rejects.toThrow(SEND_CANCEL_NOTHING);
+    await expect(approvals.cancel("draft-none", { by: "kim" })).rejects.toThrow("발송이 없습니다");
+    await expect(approvals.cancel("d-sending", { by: " " })).rejects.toThrow(RangeError);
+    expect(await row("d-sending")).toMatchObject({ send_state: "sending", send_error: null });
+    // the sender's claim and a cancel at the same moment: the row lock decides - claimed first = too late
+    await pending("draft-race1");
+    await approvals.approve("draft-race1", { by: "kim" });
+    advance(31_000);
+    await db.query("UPDATE crm_dispatches SET send_state = 'sending' WHERE dispatch_id = 'draft-race1'");
+    await expect(approvals.cancel("draft-race1", { by: "kim" })).rejects.toThrow(SEND_CANCEL_TOO_LATE);
+  });
+
+  it("CRM_SEND_DELAY_SECONDS=0: queued for the sender's next pass, as before 0.12.11", async () => {
+    await recipient();
+    const approvals = new DispatchApprovals(crm, () => clock.toISOString(), { telegramSend: true, sendDelaySeconds: 0 });
+    await pending("draft-now01");
+    await approvals.approve("draft-now01", { by: "kim" });
+    expect(await row("draft-now01")).toMatchObject({ send_state: "queued", next_send_at: clock.toISOString() });
+    const api = new FakeApi();
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ sent: 1 });
   });
 });
 

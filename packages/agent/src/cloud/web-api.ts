@@ -11,7 +11,8 @@
  *     paths and status codes only); answers are {value} or {error: {code, message}} with Cache-Control: no-store
  *   - the Firebase ID token (Authorization: Bearer) is checked first (cloud/web-auth.ts) - a bad one is answered 401
  *     before the database is asked anything; then the account's role (storage/web-users.ts, read on every call):
- *     not registered or turned off 403, viewers read only, staff never approve or reject a send
+ *     not registered or turned off 403, viewers read only, staff never approve, reject, send at once ([보내기] - send_now,
+ *     kit 0.12.11) or cancel a send
  *   - state: the state files as the bucket holds them after the bridge's last pass (StateMirror), the version being a
  *     hash of the content; requests: Code.gs's check (cloud/screen-request.ts) → requests/<id>.json in the bucket with
  *     the proved address as actor and via "web" → the loop is woken (the bridge handles it as any screen request and
@@ -296,7 +297,8 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
         if (who.role === "viewer") throw new HttpError(403, "role", roleRefusal("viewer", "") ?? "");
         const checked = screenRequest(body.req, { actor: who.email, kitVersion: opts.kitVersion, now, ...(opts.newId ? { newId: opts.newId } : {}) });
         if (!checked.ok) throw new HttpError(400, "bad_request", checked.error);
-        const refused = roleRefusal(who.role, String(checked.request.kind));
+        // kit 0.12.11: [보내기] (send_now) is the send approval itself - approvers only, refused before the bucket
+        const refused = roleRefusal(who.role, String(checked.request.kind), checked.request.send_now === true);
         if (refused) throw new HttpError(403, "role", refused);
         const id = String(checked.request.id);
         const put = await opts.store.putJson(`requests/${id}.json`, checked.request, { ifGenerationMatch: 0 });

@@ -4,8 +4,9 @@
  * approvers there without a row; a row decides for its account (`crm web-users add|off`). Roles are read on every
  * request, so an account turned off is refused from its next request on.
  *
- *   approver  every view and every request, the send approval ([승인] · [반려]) included
- *   staff     every view and every request but the send approval (their drafts wait in 발송 승인)
+ *   approver  every view and every request, the send approval ([승인] · [반려]) included - kit 0.12.11: also [보내기] (a
+ *             draft with send_now, approved in the same pass) and [보내기 취소] (DISPATCH_CANCEL)
+ *   staff     every view and every request but the send approval, [보내기] and [보내기 취소] (their drafts wait in 발송 승인)
  *   viewer    views only - no requests
  */
 import type { Db } from "./db.js";
@@ -21,8 +22,8 @@ export const WEB_NOT_REGISTERED = "등록되지 않은 Google 계정입니다 �
 export const WEB_ACCOUNT_OFF = "사용 중지된 계정입니다";
 export const WEB_VIEWER_REFUSED = "보기 전용 계정입니다 — 요청을 보낼 수 없습니다";
 export const WEB_APPROVAL_REFUSED = "발송 승인 · 반려는 승인자만 할 수 있습니다";
-/** The send approval: approvers only. */
-export const APPROVER_ONLY_KINDS: ReadonlySet<string> = new Set(["DISPATCH_APPROVE", "DISPATCH_REJECT"]);
+/** The send approval: approvers only (kit 0.12.11: and the cancel of a send inside its window). */
+export const APPROVER_ONLY_KINDS: ReadonlySet<string> = new Set(["DISPATCH_APPROVE", "DISPATCH_REJECT", "DISPATCH_CANCEL"]);
 
 export interface WebUserRow {
   email: string;
@@ -42,10 +43,13 @@ export function webAccess(email: string, approvers: readonly string[], row: Pick
   return { ok: false, error: WEB_NOT_REGISTERED, code: "account_not_registered" };
 }
 
-/** Why `role` may not send a request of `kind` (null = it may). */
-export function roleRefusal(role: WebRole, kind: string): string | null {
+/**
+ * Why `role` may not send a request of `kind` (null = it may). `sendNow` (kit 0.12.11, R18 A plan): a draft with
+ * send_now is its own approval - approvers only, as the send approval is.
+ */
+export function roleRefusal(role: WebRole, kind: string, sendNow = false): string | null {
   if (role === "viewer") return WEB_VIEWER_REFUSED;
-  if (role === "staff" && APPROVER_ONLY_KINDS.has(kind)) return WEB_APPROVAL_REFUSED;
+  if (role === "staff" && (APPROVER_ONLY_KINDS.has(kind) || sendNow)) return WEB_APPROVAL_REFUSED;
   return null;
 }
 

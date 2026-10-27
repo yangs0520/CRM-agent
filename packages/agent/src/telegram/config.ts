@@ -16,6 +16,9 @@
  *                                cloud-sync,     company account (MTProto, kit 0.10.0) and the screens may draft and
  *                                admin           approve them; false|0|empty: nothing is sent. The worker, the webhook and
  *                                                the token commands accept either value; anything else is a ConfigError
+ *   CRM_SEND_DELAY_SECONDS       cloud-sync,     30 (0-600, kit 0.12.11 - Q178): an approved Telegram dispatch waits this long
+ *                                admin           before the tg-user sender may take it (next_send_at = the approval + n s), so a
+ *                                                [보내기 취소] (DISPATCH_CANCEL) can stop it; 0 = sent at once, as before
  *   TG_INBOX_RETENTION_DAYS      worker          30: webhook bodies are deleted this long after they arrived
  *   TG_HELD_DAYS                 worker          7: bodies held for a business account not allowed yet are deleted after this
  *   TG_MEDIA                     worker          on: attachments ≤ 20 MB are copied to the CRM bucket; off: never downloaded
@@ -52,6 +55,17 @@ export function tgSendEnabledFromEnv(env: Env): boolean {
   if (send === "true" || send === "1") return true;
   if (send === "false" || send === "0" || send === "") return false;
   throw new ConfigError("TG_SEND_ENABLED must be true or false (1 or 0)");
+}
+
+/** CRM_SEND_DELAY_SECONDS (kit 0.12.11): the cancel window of every Telegram approval - `sudo g9crm tg send delay <초>`. */
+export const SEND_DELAY_ENV = "CRM_SEND_DELAY_SECONDS";
+export const DEFAULT_SEND_DELAY_SECONDS = 30;
+export const MAX_SEND_DELAY_SECONDS = 600;
+
+/** CRM_SEND_DELAY_SECONDS: unset or empty = 30, else a whole number of seconds 0-600 (anything else is a ConfigError). */
+export function sendDelayFromEnv(env: Env): number {
+  const raw = (env[SEND_DELAY_ENV] ?? "").trim();
+  return intFromEnv({ [SEND_DELAY_ENV]: raw }, SEND_DELAY_ENV, DEFAULT_SEND_DELAY_SECONDS, 0, MAX_SEND_DELAY_SECONDS);
 }
 
 /** TG_WEBHOOK_SECRET(_FILE), checked against Telegram's alphabet. */

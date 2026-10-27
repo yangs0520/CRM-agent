@@ -176,11 +176,11 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     // the bridge's export queries on the real server
     const state = await buildCloudState(db!, { now: () => new Date("2026-10-11T03:00:00Z") });
     expect(state.messages.messages.map((m) => [m.message_id, m.state, m.customer?.phone_last4, m.customer?.lang])).toEqual([[id, "doing", "0009", "en"]]);
-    // kit 0.12.10: with the recipient and the send columns (none for a WhatsApp dispatch)
+    // kit 0.12.10: with the recipient and the send columns (none for a WhatsApp dispatch); kit 0.12.11: send_at (a queued one's)
     expect(state.approvals.recent_decided).toEqual([
       {
         dispatch_id: "D-LIVE", status: "approved", decided_by: "apps-script:owner@example.com", decided_at: "2026-10-11T02:00:00.000Z",
-        customer: { customer_id: "C-LIVE", name: "Test Buyer", channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null,
+        customer: { customer_id: "C-LIVE", name: "Test Buyer", channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null, send_at: null,
       },
     ]);
     expect(state.summary.counts).toMatchObject({ pending_approvals: 0, messages_today: 1, unprocessed: 0 });

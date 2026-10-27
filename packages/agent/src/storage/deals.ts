@@ -11,6 +11,7 @@
  * and changes nothing. Amounts are internal values and never reach a customer.
  */
 import type { Db, Queryable } from "./db.js";
+import { notCancelledSql } from "./repository.js";
 
 export const DEAL_STAGE_GROUPS = ["inquiry", "contract", "logistics"] as const;
 export type DealStageGroup = (typeof DEAL_STAGE_GROUPS)[number];
@@ -355,11 +356,13 @@ export class DealRepository {
           SELECT 1 FROM crm_dispatches x WHERE x.status = 'approved' AND x.data->'recipient_ids' @> jsonb_build_array(d.customer_id)
              AND coalesce(x.data->>'kind', 'offer') <> 'draft' AND jsonb_typeof(x.data->'lot_keys') = 'array' AND jsonb_array_length(x.data->'lot_keys') > 0
              AND x.decided_at > d.stage_at
+             -- kit 0.12.11: a Telegram offer moves the deal once its cancel window is over, never when it was cancelled
+             AND ${notCancelledSql("x", "$2::timestamptz")}
              -- an offer for another inquiry of this customer is that inquiry's (a group offer from another customer's counts)
              AND NOT EXISTS (SELECT 1 FROM crm_inquiries i WHERE i.inquiry_id = x.inquiry_id AND i.customer_id = d.customer_id
                                AND to_jsonb(d) ->> 'inquiry_id' IS NOT NULL AND i.inquiry_id <> to_jsonb(d) ->> 'inquiry_id'))
         ORDER BY d.deal_id`,
-      [PROPOSAL_STAGE],
+      [PROPOSAL_STAGE, at],
     );
     for (const r of offered) {
       const m = await this.moveStage({ deal_id: r.deal_id, stage: PROPOSAL_STAGE, proposal: PROPOSAL_KINDS, onlyForward: true, note: "차량 제시 발송 승인 (자동)", by: AUTO_ACTOR, at });

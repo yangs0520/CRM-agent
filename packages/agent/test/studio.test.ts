@@ -1809,6 +1809,38 @@ describe("kit 0.12.5: AAA inquiry marking and per-customer tracking (mark.* · t
     }
   });
 
+  it("kit 0.12.11 (the cancel window): a Telegram proposal is marked once its window is over, never while it waits; one cancelled before it went ([보내기 취소]) never", async () => {
+    let clock = T0 + 3_600_000;
+    const { flow, sent } = standIn(() => new Date(clock));
+    const saved = (await db.query<{ applied_at: Date }>("SELECT applied_at FROM crm_schema_migrations WHERE version = '018_marks'")).rows[0]!.applied_at;
+    await db.query("UPDATE crm_schema_migrations SET applied_at = $1 WHERE version = '018_marks'", [iso(0)]);
+    try {
+      await db.query(`INSERT INTO crm_customers (customer_id, country, channel, data) VALUES ($1, 'kz', 'telegram', '{}')`, [CUST]);
+      await db.query(`INSERT INTO crm_inquiries (inquiry_id, customer_id, created_at, status, source, data) VALUES ($1, $2, $3, 'open', 'telegram', '{}')`, [INQ, CUST, iso(0)]);
+      await db.query(`INSERT INTO crm_lots (vehicle_id, lot_key, auction_result, status, data, vis) VALUES ($1, $1, 'upcoming', 'available', '{}', 'AB123456')`, [K1]);
+      // approved at T0 + 1 h; the sender may take them 30 s later
+      const approvedAt = new Date(clock).toISOString();
+      const sendAt = new Date(clock + 30_000).toISOString();
+      for (const [id, state, error] of [["D-window", "queued", null], ["D-cancelled", "failed", "보내기 전에 취소함"], ["D-failed", "failed", "상대가 메시지를 받지 않습니다 (개인정보 설정)"]] as const) {
+        await db.query(
+          `INSERT INTO crm_dispatches (dispatch_id, inquiry_id, channel, created_at, data, status, decided_by, decided_at, send_state, next_send_at, send_error) VALUES ($1, $2, 'telegram', $3, $4, 'approved', 'web:owner', $3, $5, $6, $7)`,
+          [id, INQ, approvedAt, JSON.stringify({ dispatch_id: id, recipient_ids: [CUST], lot_keys: [K1] }), state, sendAt, error],
+        );
+      }
+      // inside the window: only the send that failed on its own (an approved proposal, as before) - not the waiting one, not the cancelled one
+      expect(await flow.marks.autoMarkApproved()).toEqual({ requested: 1, empty: 0, errors: 0 });
+      expect(sent.map((x) => x.id)).toEqual([markRequestId("crm-mark-dispatch:D-failed")]);
+      // the window over: the waiting one now; the cancelled one never
+      clock += 31_000;
+      expect(await flow.marks.autoMarkApproved()).toEqual({ requested: 1, empty: 0, errors: 0 });
+      expect(sent.map((x) => x.id)).toEqual([markRequestId("crm-mark-dispatch:D-failed"), markRequestId("crm-mark-dispatch:D-window")]);
+      clock += 3_600_000;
+      expect(await flow.marks.autoMarkApproved()).toEqual({ requested: 0, empty: 0, errors: 0 });
+    } finally {
+      await db.query("UPDATE crm_schema_migrations SET applied_at = $1 WHERE version = '018_marks'", [saved]);
+    }
+  });
+
   it("over the /studio client: an MQ VM set up before 0.12.5 (no topic permission, no binding for the marks) is named, the request kept for the resend; the answers come back through crm.studio into the cars", async () => {
     const { broker, consumer, flow } = setup();
     await consumer.connect();
