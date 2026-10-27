@@ -1746,10 +1746,11 @@ describe("crm cloud-sync", () => {
       expect(out.at(-1)).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=approvals,messages,inquiries,customers,buyers,templates,web_pages,photo_info,photo_picks,marks,summary pending_approvals=0 messages=0 inquiries=0 customers=0 deals=0 auto_moves=0 buyers=0");
       // no ERP_DRIVE_FOLDER, no TG_SEND_ENABLED: no ERP, no Telegram sending
       expect((gcs.json(STATE_FILES.buyers) as CloudBuyers).erp.configured).toBe(false);
-      expect((gcs.json(STATE_FILES.customers) as CloudCustomers).channels).toEqual({ telegram_send: false, whatsapp_send: false });
+      // the cancel window of a Telegram approval: CRM_SEND_DELAY_SECONDS unset = 30 (kit 0.12.11 review - the screen's texts)
+      expect((gcs.json(STATE_FILES.customers) as CloudCustomers).channels).toEqual({ telegram_send: false, whatsapp_send: false, send_delay_seconds: 30 });
       // TG_SEND_ENABLED=true reaches the screen files; anything but true / false / 1 / 0 stops the command
       expect(await main(["--pglite", dir, "cloud-sync", "--bucket", gcs.bucket, "--once"], { ...env, TG_SEND_ENABLED: "true" })).toBe(0);
-      expect((gcs.json(STATE_FILES.customers) as CloudCustomers).channels).toEqual({ telegram_send: true, whatsapp_send: false });
+      expect((gcs.json(STATE_FILES.customers) as CloudCustomers).channels).toEqual({ telegram_send: true, whatsapp_send: false, send_delay_seconds: 30 });
       expect((gcs.json(STATE_FILES.buyers) as CloudBuyers).telegram.send_enabled).toBe(true);
       expect(await main(["--pglite", dir, "cloud-sync", "--bucket", gcs.bucket, "--once"], { ...env, TG_SEND_ENABLED: "yes" })).toBe(2);
       expect(err.join("\n")).toContain("TG_SEND_ENABLED must be true or false");
@@ -2875,7 +2876,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect(b.telegram).toEqual({ send_enabled: true, connected: true, account: { first_name: "G9 Test", username: "g9_test_account", user_id_last4: "0001" }, contacts_synced_at: "2026-10-11T01:00:00.000Z", error: null, checks: [] });
     expect(b.buyers.map((x) => [x.code, x.country])).toEqual([[AE, "UAE"], [OTHER, "카자흐스탄"], [KZ, "카자흐스탄"], [LEGACY, null]]);
     expect(buyerOf(KZ)).toEqual({
-      code: KZ, iso: "KZ", country: "카자흐스탄", name: "TEST BUYER", phone: "+7 700 000 0001", messenger: "Telegram @kz_test_buyer", email: "kz.test@example.com",
+      code: KZ, iso: "KZ", country: "카자흐스탄", name: "TEST BUYER", text_name: "TEST BUYER", phone: "+7 700 000 0001", messenger: "Telegram @kz_test_buyer", email: "kz.test@example.com",
       aliases: ["KZ.TEST BUYR"], legacy: false,
       customers: [{ customer_id: KZC, channel: "whatsapp", how: "phone" }],
       whatsapp: "+77000000001",
@@ -2898,7 +2899,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     // paid in full but not shipped: still in stock
     expect(buyerOf(OTHER).contracts[0]).toMatchObject({ status: "완납", unpaid_krw: 0, shipped: false, stock_days: 21, band: "normal" });
     expect(buyerOf(LEGACY)).toEqual({
-      code: LEGACY, iso: null, country: null, name: LEGACY, phone: null, messenger: null, email: null, aliases: [], legacy: true, customers: [], whatsapp: null, telegram: null, contracts: [],
+      code: LEGACY, iso: null, country: null, name: LEGACY, text_name: LEGACY, phone: null, messenger: null, email: null, aliases: [], legacy: true, customers: [], whatsapp: null, telegram: null, contracts: [],
       totals: { contracts: 0, open: 0, paid: 0, closed: 0, quotes: 0, billed_krw: 0, received_krw: 0, unpaid_krw: 0, last_contract_date: null, last_paid_date: null, max_stock_days: null, band: null },
     });
     // a candidate nobody confirmed: its number as a hint only (Q91); the user id is the request key
@@ -3019,7 +3020,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     await pass();
     expect(done("tgOff0000001")).toMatchObject({ ok: false, error: TG_SEND_REFUSED });
     expect((await db.query("SELECT 1 FROM crm_customers WHERE channel = 'telegram'")).rows).toHaveLength(1);
-    expect(customers().channels).toEqual({ telegram_send: false, whatsapp_send: false });
+    expect(customers().channels).toEqual({ telegram_send: false, whatsapp_send: false, send_delay_seconds: 0 });
     expect(buyers().telegram.send_enabled).toBe(false);
     // on: the customer is made from the matched contact and linked; the draft waits for approval like any other
     request("tgDraft00001", { kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "  Hello from G9  ", note: "첫 연락" });
@@ -3033,7 +3034,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     });
     const made = (await new MessageRepository(db).findIdentity("tg_user_id", "7000000001"))!;
     expect(made).toMatch(/^CTG-[0-9a-f]{10}$/);
-    expect(customers().channels).toEqual({ telegram_send: true, whatsapp_send: false });
+    expect(customers().channels).toEqual({ telegram_send: true, whatsapp_send: false, send_delay_seconds: 0 });
     expect(card(made)).toMatchObject({ name: "Kazakh Contact", channel: "telegram", phone_last4: null, tg_last4: "0001", buyer_code: KZ, buyer_how: "tg_contact", phone_full: null, tg_user_id: "7000000001" });
     // made by the draft: no message either way yet - a first contact (kit 0.12.0)
     expect(buyerOf(KZ).telegram).toEqual({ user_id: "7000000001", username: "kz_contact01", phone: "+77000000001", customer_id: made, first_contact: true, lang: "en" });

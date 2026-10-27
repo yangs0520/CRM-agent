@@ -15,7 +15,8 @@
  * Kit 0.12.11 (Q178 가): an approved Telegram message waits its cancel window (CRM_SEND_DELAY_SECONDS) before the tg-user
  * sender takes it - 최근 결정 shows where each send is (보낼 차례 · 보내는 중 · 보냄 · 보내지 못함) and, while it waits,
  * [보내기 취소] (who cancels, as the approver's name); a decision made by the dedicated address's [보내기] says
- * "바로 보내기 — 전용 주소 로그인".
+ * "바로 보내기 — 전용 주소 로그인". Kit 0.12.11 review: [보내기 취소] only inside the window - not once it is over or the
+ * sender tried the send (storage/repository.ts cancelWindowEnd; DispatchApprovals.cancel refuses those the same way).
  * Same guards as the rest of the admin screen (the caller checks the Host header; every
  * form carries the CSRF token).
  */
@@ -25,7 +26,7 @@ import { detailsLine, vehicleDetails } from "../message.js";
 import { digitsLast4, readSeller } from "../erp/buyers.js";
 import { DraftGateError, firstContacts } from "../messages/gates.js";
 import { PURPOSE_KO, type TemplatePurpose } from "../messages/templates.js";
-import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
+import { cancelWindowEnd, CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
 import { ConsentWithdrawnError, SEND_NOW_NOTE, SendCancelError, SendUnavailableError, TG_SEND_REFUSED, WEB_RELEASE_SOURCE, type DispatchApprovals } from "../v6/approvals.js";
 import { nodeTitle, storedPickGroup, type PickGroup } from "../v6/groups.js";
 import { lotKeyHouse, parseLotKey, specText } from "../v6/lots.js";
@@ -45,9 +46,11 @@ const SEND_STATE_KO: Readonly<Record<string, string>> = { queued: "보낼 차례
 /** The send columns of a decided dispatch (crm_dispatches - the tg-user sender writes them). */
 export interface DecidedSend {
   send_state: string | null;
-  /** next_send_at: a queued one's time the sender may take it (the end of its cancel window). */
+  /** next_send_at: a queued one's time the sender may take it (the end of its cancel window, or a retry's time). */
   send_at: string | null;
   send_error: string | null;
+  /** Kit 0.12.11 review: the end of its cancel window while it may be cancelled (cancelWindowEnd); null otherwise. */
+  cancel_until: string | null;
 }
 
 export interface ApprovalPaths {
@@ -389,7 +392,8 @@ function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext 
 
 /**
  * 최근 결정's 발송 cell (kit 0.12.11): where the sender is with an approved Telegram message; while it is queued, when it
- * may go and [보내기 취소] (a small form: who cancels, as the approver's name).
+ * may go and - kit 0.12.11 review: inside its cancel window only (cancel_until) - [보내기 취소] (a small form: who
+ * cancels, as the approver's name).
  */
 function sendCell(d: DispatchRow, s: DecidedSend | undefined, csrf: string, post: string, now: Date): string {
   const state = s?.send_state ?? "";
@@ -398,6 +402,8 @@ function sendCell(d: DispatchRow, s: DecidedSend | undefined, csrf: string, post
   if (state !== "queued") return esc(SEND_STATE_KO[state]!);
   const at = s?.send_at ? Date.parse(s.send_at) : NaN;
   const wait = Number.isNaN(at) || at <= now.getTime() ? "" : ` (${Math.ceil((at - now.getTime()) / 1000)}초 뒤 ${new Date(at).toISOString().slice(11, 19)} UTC)`;
+  const until = s?.cancel_until ? Date.parse(s.cancel_until) : NaN;
+  if (Number.isNaN(until) || until <= now.getTime()) return esc(SEND_STATE_KO.queued + wait);
   return `${esc(SEND_STATE_KO.queued + wait)}
     <form method="post" action="${esc(post)}" class="row">
       <input type="hidden" name="csrf" value="${esc(csrf)}">
@@ -473,12 +479,14 @@ export function approvalRoutes(
     const pending = all.filter((d) => d.status === "pending_approval");
     // kit 0.12.11: where the sender is with each decided one (보낼 차례 → [보내기 취소])
     const { rows } = decided.length
-      ? await approvals.repo.db.query<{ dispatch_id: string; send_state: string | null; next_send_at: Date | string | null; send_error: string | null }>(
-          "SELECT dispatch_id, send_state, next_send_at, send_error FROM crm_dispatches WHERE dispatch_id = ANY($1::text[])",
+      ? await approvals.repo.db.query<{ dispatch_id: string; status: string; send_state: string | null; next_send_at: Date | string | null; send_error: string | null; send_attempts: number }>(
+          "SELECT dispatch_id, status, send_state, next_send_at, send_error, send_attempts FROM crm_dispatches WHERE dispatch_id = ANY($1::text[])",
           [decided.map((d) => d.dispatch_id)],
         )
       : { rows: [] };
-    const sends = new Map(rows.map((r) => [r.dispatch_id, { send_state: r.send_state, send_at: r.next_send_at === null ? null : new Date(r.next_send_at).toISOString(), send_error: r.send_error }]));
+    const sends = new Map(
+      rows.map((r) => [r.dispatch_id, { send_state: r.send_state, send_at: r.next_send_at === null ? null : new Date(r.next_send_at).toISOString(), send_error: r.send_error, cancel_until: cancelWindowEnd(r) }]),
+    );
     const now = new Date(approvals.now());
     send(res, status, renderApprovals({ pending, decided, csrf, paths, nav: await nav(paths.page), context: await approvalContext(approvals.repo, pending, now), telegramSend: approvals.telegramSend, sendDelaySeconds: approvals.sendDelaySeconds, sends, now, ...extra }));
   };

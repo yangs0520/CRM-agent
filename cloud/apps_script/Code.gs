@@ -51,7 +51,8 @@
  *   첨부 파일(계약서 · 사진)은 키트 0.13.0 부터 — 그 전에는 attachments 가 있는 요청을 거절합니다.
  * 키트 0.12.11(R18 A안): 전용 주소(g9-crm.web.app)의 승인자는 [보내기] 한 번으로 초안 + 승인(send_now — Google 로그인 토큰이 승인의 증명).
  *   이 화면(Apps Script)은 두 단계 그대로 — 요청의 actor 는 기록일 뿐 인증이 아니므로 send_now 를 거절합니다([승인 요청] → [승인]).
- *   Telegram 승인은 모두 30초(VM CRM_SEND_DELAY_SECONDS) 뒤에 나가고, 그 안에 [보내기 취소](DISPATCH_CANCEL)로 멈출 수 있습니다.
+ *   Telegram 승인은 모두 VM 의 취소 창(CRM_SEND_DELAY_SECONDS, 기본 30초) 뒤에 나가고, 그 안에 전용 주소 · VM 관리 화면의
+ *   [보내기 취소](DISPATCH_CANCEL)로 멈출 수 있습니다 — 이 화면에는 [보내기 취소]가 없습니다(요청은 VM 의 다음 동기화 때 읽혀 대개 늦음).
  * ERP 자료(바이어 · 계약 · 대차)는 읽기만 합니다 — 고치는 곳은 ERP. 전체 번호 · Telegram 사용자 ID 는 ERP 바이어와 거기 이어진 고객만(Q91).
  *   화면은 채널(WhatsApp · Telegram)을 표시하고, 바이어에 이어지지 않은 Telegram 고객은 번호 대신 Telegram ID 끝 4자리(TG …1234)로 보여 줍니다.
  * 화면: 기본 = CRM 화면 · ?diag = 진단(버킷 연결 · 상태 파일 시각 · 버전 · 배포 주소)
@@ -297,7 +298,8 @@ function getState(have) {
  *          web_draft_id?:string, manual?:{bl_no?:string, vessel?:string, eta?:string}, body?:string, vis?:string[],
  *          picks?:Array<{vis:string, job:string, idx?:number[], all?:boolean}>, picks_request?:string, inquiry_id?:string}} req
  *   DISPATCH_APPROVE: dispatch_id · confirm_account(true — 입금 계좌가 든 글을 '입금 계좌 = G9 계좌'로 확인함; 없으면 VM 이 그 글의 승인을 거절)
- *   DISPATCH_CANCEL(키트 0.12.11): dispatch_id — 승인한 Telegram 발송을 보내기 전(취소 창 30초 · 보낼 차례)에 취소. 보내는 중 · 보낸 것은 VM 이 거절
+ *   DISPATCH_CANCEL(키트 0.12.11): dispatch_id — 승인한 Telegram 발송을 취소 창 안(보낼 차례)에서 취소. 이 화면은 단추를 두지 않지만(전용 주소 ·
+ *     VM 관리 화면에서 — 그쪽은 바로 처리) 요청은 받습니다. 창이 지났거나 · 발송기가 이미 시도했거나 · 보내는 중 · 보낸 것은 VM 이 거절
  *   send_now(키트 0.12.11 — 전용 주소의 [보내기])는 이 화면에서 받지 않음(SEND_NOW_WEB_ONLY)
  *   MESSAGE_STAGE(키트 0.12.6): message_id · stage(0 해당 없음 ~ 13) — 담당자가 고친 메시지 단계(분류 학습 자료 — 거래는 움직이지 않음)
  *   INQUIRY_TEST: text(문의, 2,000자까지) · date(AAA 날짜 YYYY-MM-DD — 고르면 그날 그대로, 비우면 경매 예정 · 진행 중 전체 + 회차 마감 전 유찰,

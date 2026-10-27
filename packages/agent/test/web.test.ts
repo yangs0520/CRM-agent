@@ -31,12 +31,12 @@ import {
 } from "../src/cloud/bridge.js";
 import type { GcsObject, ObjectStore } from "../src/cloud/gcs.js";
 import { screenRequest } from "../src/cloud/screen-request.js";
-import { createWebApi, PREVIEW_NONE, PREVIEW_ROLE_REFUSED, REAUTH_MINUTES_DEFAULT, reauthMinutesFromEnv, reauthText, StateMirror, WEB_API_PORT, WEB_ROUTES } from "../src/cloud/web-api.js";
+import { createWebApi, PREVIEW_NONE, PREVIEW_ROLE_REFUSED, REAUTH_MINUTES_DEFAULT, reauthMinutesFromEnv, reauthText, StateMirror, WEB_API_CLAIM, WEB_API_PORT, WEB_ROUTES } from "../src/cloud/web-api.js";
 import { bearerToken, FirebaseTokenVerifier, jwksMaxAge, JwksCache, parseJwks, TokenError } from "../src/cloud/web-auth.js";
 import { main } from "../src/cli.js";
 import { TemplateRepository } from "../src/messages/templates.js";
 import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
-import { SEND_CANCELLED } from "../src/v6/approvals.js";
+import { SEND_CANCEL_TRIED, SEND_CANCEL_WINDOW_OVER, SEND_CANCELLED } from "../src/v6/approvals.js";
 import { APPROVER_ONLY_KINDS, roleRefusal, webAccess, WebUserRepository, WEB_APPROVAL_REFUSED, WEB_NOT_REGISTERED, WEB_PAGE_APPROVAL_REFUSED, WEB_VIEWER_REFUSED } from "../src/storage/web-users.js";
 import { PLATE_CHECK_REQUIRED } from "../src/studio/settings.js";
 import { SEED_JPEG_B64, SEED_TG, seedCloud, seedTelegram, seedTelegramMedia } from "./helpers/cloud-seed.js";
@@ -567,6 +567,8 @@ describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it
   let mirror: StateMirror;
   let bridge: CloudBridge;
   let wakes = 0;
+  /** The web API's clock (null: the real one) - a [보내기 취소] is the web API's at once, inside the VM's window by this clock. */
+  let apiNow: Date | null = null;
   const logs: string[] = [];
   const asUser = (email: string) => token(claims({ email, sub: `uid-${email}` }));
 
@@ -588,10 +590,13 @@ describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it
     mirror = new StateMirror(store);
     bridge = new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => new Date("2026-10-11T02:00:00Z"), log: () => {} });
     wakes = 0;
+    apiNow = null;
     logs.length = 0;
     const j = fakeJwks();
     const verifier = new FirebaseTokenVerifier(PROJECT, new JwksCache({ fetch: j.fetch }), () => NOW_S);
-    server = createServer(createWebApi({ verifier, db, approvers: [OWNER], store, mirror, wake: () => (wakes += 1), kitVersion: "0.12.7", bucket: "g9-crm-data-test", log: (l) => logs.push(l), slowMsPerFailure: 0 }));
+    server = createServer(
+      createWebApi({ verifier, db, approvers: [OWNER], store, mirror, wake: () => (wakes += 1), kitVersion: "0.12.7", bucket: "g9-crm-data-test", log: (l) => logs.push(l), slowMsPerFailure: 0, now: () => apiNow ?? new Date() }),
+    );
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
@@ -699,9 +704,12 @@ describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it
     expect(store.json(`requests/${late.json?.value}.done.json`)).toMatchObject({ ok: false, error: "사용 중지된 계정입니다" });
   });
 
-  it("kit 0.12.11 [보내기]: an approver's draft with send_now is written and approved by the bridge in one pass (web:<address>, 30 s to cancel); staff and viewers are refused before the bucket; [보내기 취소] the same way", async () => {
+  it("kit 0.12.11 [보내기]: an approver's draft with send_now is written and approved by the bridge in one pass (web:<address>, 30 s to cancel); staff and viewers are refused before the bucket; [보내기 취소] the same way - done by the web API at once (kit 0.12.11 review M1)", async () => {
     await seedTelegram(db);
     const C = SEED_TG.customer_id;
+    // the VM's one clock: the web API's (the press, a cancel) and the bridge's (the approval)
+    const at = new Date("2026-10-11T02:00:00Z");
+    apiNow = at;
     const text = "Your Sorento leaves on Friday.";
     const sha = createHash("sha256").update(text, "utf8").digest("hex");
     const ask = { kind: "MESSAGE_DRAFT", customer_id: C, text, send_now: true, shown_sha256: sha };
@@ -720,8 +728,7 @@ describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it
     const sent = await call(base, "/api/v1/requests", { body: { req: { ...ask, actor: STAFF } } });
     expect(sent.status).toBe(200);
     const id = sent.json?.value as string;
-    expect(store.json(`requests/${id}.json`)).toMatchObject({ kind: "MESSAGE_DRAFT", actor: OWNER, via: "web", send_now: true, shown_sha256: sha });
-    const at = new Date("2026-10-11T02:00:00Z");
+    expect(store.json(`requests/${id}.json`)).toMatchObject({ kind: "MESSAGE_DRAFT", actor: OWNER, via: "web", send_now: true, shown_sha256: sha, at: at.toISOString() });
     const tgBridge = new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => at, log: () => {}, telegramSend: true, sendDelaySeconds: 30 });
     expect(await tgBridge.runOnce()).toMatchObject({ ok: 2, rejected: 0 });
     expect((await call(base, "/api/v1/result", { body: { id } })).json?.value).toEqual({ schema_version: 1, id, ok: true, at: at.toISOString() });
@@ -735,14 +742,74 @@ describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it
     const staffCancel = await call(base, "/api/v1/requests", { token: asUser(STAFF), body: { req: { kind: "DISPATCH_CANCEL", dispatch_id: `draft-${id}` } } });
     expect([staffCancel.status, staffCancel.json?.error?.message]).toEqual([403, WEB_APPROVAL_REFUSED]);
     expect(store.writes.length).toBe(w2);
+    const woken = wakes;
     const cancel = await call(base, "/api/v1/requests", { body: { req: { kind: "DISPATCH_CANCEL", dispatch_id: `draft-${id}` } } });
     expect(cancel.status).toBe(200);
-    await tgBridge.runOnce();
-    expect((await call(base, "/api/v1/result", { body: { id: cancel.json?.value } })).json?.value).toMatchObject({ ok: true });
+    // done before any pass: the dispatch, the request as the bridge would read it, its claim answered, its answer
+    const cid = String(cancel.json?.value);
     const after = await db.query<{ send_state: string; send_error: string }>("SELECT send_state, send_error FROM crm_dispatches WHERE dispatch_id = $1", [`draft-${id}`]);
     expect(after.rows[0]).toEqual({ send_state: "failed", send_error: SEND_CANCELLED });
+    expect(await crm.getDispatch(`draft-${id}`)).toMatchObject({ send_cancelled_by: `web:${OWNER}`, send_cancelled_at: at.toISOString() });
+    expect(store.json(`requests/${cid}.json`)).toMatchObject({ kind: "DISPATCH_CANCEL", dispatch_id: `draft-${id}`, actor: OWNER, via: "web" });
+    expect((await db.query("SELECT claimed_by, ok, error FROM crm_cloud_requests WHERE request_id = $1", [cid])).rows).toEqual([{ claimed_by: WEB_API_CLAIM, ok: true, error: null }]);
+    const answered = { schema_version: 1, id: cid, ok: true, at: at.toISOString() };
+    expect((await call(base, "/api/v1/result", { body: { id: cid } })).json?.value).toEqual(answered);
+    expect(wakes).toBe(woken + 1);
+    // the pass the wake starts finds it answered: not applied, not answered again
+    expect(await tgBridge.runOnce()).toMatchObject({ requests: 0 });
+    expect(store.json(`requests/${cid}.done.json`)).toEqual(answered);
+    // the same cancel again (a second press): done
+    const again = await call(base, "/api/v1/requests", { body: { req: { kind: "DISPATCH_CANCEL", dispatch_id: `draft-${id}` } } });
+    expect((await call(base, "/api/v1/result", { body: { id: again.json?.value } })).json?.value).toMatchObject({ ok: true });
     // nothing of the text or the fingerprint in the logs
     expect(logs.join("\n")).not.toMatch(/Sorento|[0-9a-f]{64}/);
+  });
+
+  it("kit 0.12.11 review: the web API's [보내기 취소] refuses past the window (L4) and a send the sender tried (L3) with the bridge's words, leaving the send as it is; an answer the bucket lost is written by the next pass from the claim, never applied again", async () => {
+    await seedTelegram(db);
+    const C = SEED_TG.customer_id;
+    const T0 = new Date("2026-10-11T02:00:00Z");
+    apiNow = T0;
+    const vm = (now: Date) => new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => now, log: () => {}, telegramSend: true, sendDelaySeconds: 30 });
+    const sendNow = async (text: string): Promise<string> => {
+      const r = await call(base, "/api/v1/requests", { body: { req: { kind: "MESSAGE_DRAFT", customer_id: C, text, send_now: true, shown_sha256: createHash("sha256").update(text, "utf8").digest("hex") } } });
+      expect(r.status).toBe(200);
+      await vm(T0).runOnce();
+      return `draft-${r.json?.value}`;
+    };
+    const cancel = async (dispatch_id: string) => {
+      const r = await call(base, "/api/v1/requests", { body: { req: { kind: "DISPATCH_CANCEL", dispatch_id } } });
+      expect(r.status).toBe(200);
+      const id = String(r.json?.value);
+      return { id, done: store.json(`requests/${id}.done.json`) };
+    };
+    const state = async (id: string) => (await db.query("SELECT send_state, send_error, send_attempts FROM crm_dispatches WHERE dispatch_id = $1", [id])).rows[0];
+    const late = await sendNow("First message.");
+    const tried = await sendNow("Second message.");
+    // past the window by the VM's clock: the offer counts as sent - refused, the send left to the sender
+    apiNow = new Date(T0.getTime() + 30_000);
+    expect((await cancel(late)).done).toMatchObject({ ok: false, error: SEND_CANCEL_WINDOW_OVER });
+    expect(await state(late)).toEqual({ send_state: "queued", send_error: null, send_attempts: 0 });
+    // inside the window but tried by the sender (its answer lost, put back): it may have gone - refused
+    apiNow = new Date(T0.getTime() + 10_000);
+    await db.query("UPDATE crm_dispatches SET send_attempts = 1 WHERE dispatch_id = $1", [tried]);
+    const t = await cancel(tried);
+    expect(t.done).toMatchObject({ ok: false, error: SEND_CANCEL_TRIED });
+    expect((await db.query("SELECT claimed_by, ok, error FROM crm_cloud_requests WHERE request_id = $1", [t.id])).rows).toEqual([{ claimed_by: WEB_API_CLAIM, ok: false, error: SEND_CANCEL_TRIED }]);
+    // a cancel done whose answer the bucket did not keep: the next pass answers it from the claim - the cancel is not run again
+    const third = await sendNow("Third message.");
+    const c = await cancel(third);
+    expect(c.done).toMatchObject({ ok: true });
+    const cancelledAt = (await new CrmRepository(db).getDispatch(third))!.send_cancelled_at;
+    store.objects.delete(`requests/${c.id}.done.json`);
+    expect(await vm(new Date(T0.getTime() + 60_000)).runOnce()).toMatchObject({ requests: 1, ok: 1 });
+    expect(store.json(`requests/${c.id}.done.json`)).toMatchObject({ ok: true, at: new Date(T0.getTime() + 60_000).toISOString() });
+    expect((await new CrmRepository(db).getDispatch(third))!.send_cancelled_at).toBe(cancelledAt);
+    // the log: the route and the reason only
+    expect(logs.filter((l) => /cancel_/u.test(l))).toEqual([
+      expect.stringMatching(/route=requests status=200 reason=cancel_refused/u), expect.stringMatching(/route=requests status=200 reason=cancel_refused/u), expect.stringMatching(/route=requests status=200 reason=cancel_done/u),
+    ]);
+    expect(logs.join("\n")).not.toMatch(/draft-|First message|Second message|Third message/u);
   });
 
   it("result · test · thumbs · thumb-pack read what Code.gs reads, with its checks", async () => {
@@ -1166,6 +1233,8 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
   let bridge: CloudBridge;
   /** /api/v1/me answers this many 502s first (the relay or the VM out for a moment). */
   let meFails = 0;
+  /** The web API's clock (null: the real one) - set to the bridge's where a test cancels inside the VM's window. */
+  let apiNow: Date | null = null;
   const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".webmanifest": "application/manifest+json", ".txt": "text/plain" };
 
   beforeAll(async () => {
@@ -1190,7 +1259,8 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
     await bridge.runOnce();
     const verifier = new FirebaseTokenVerifier(PROJECT, new JwksCache({ fetch: fakeJwks().fetch }), () => NOW_S);
     // a request wakes the loop: here one pass right away
-    const api = createWebApi({ verifier, db, approvers: [OWNER], store, mirror, wake: () => void bridge.runOnce(), kitVersion: "0.12.7", bucket: "g9-crm-data-test", log: () => {} });
+    apiNow = null;
+    const api = createWebApi({ verifier, db, approvers: [OWNER], store, mirror, wake: () => void bridge.runOnce(), kitVersion: "0.12.7", bucket: "g9-crm-data-test", log: () => {}, now: () => apiNow ?? new Date() });
     meFails = 0;
     site = createServer((req, res) => {
       const url = req.url ?? "/";
@@ -1219,7 +1289,8 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
     await new Promise<void>((r) => site.close(() => r()));
   });
 
-  async function open(email: string, signedIn = false, fake: Record<string, unknown> = {}) {
+  /** setup: run on the page before it loads (its clock). */
+  async function open(email: string, signedIn = false, fake: Record<string, unknown> = {}, setup?: (page: any) => Promise<unknown>) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     const problems: string[] = [];
     page.on("console", (m: any) => {
@@ -1232,6 +1303,7 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
       w.G9_POLL_MS = 150;
       w.G9_REFRESH_MS = 60_000;
     }, { email, token: token(claims({ email, sub: `uid-${email}` })), signedIn, ...fake });
+    if (setup) await setup(page);
     await page.goto(base);
     return { page, problems };
   }
@@ -1285,10 +1357,13 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
     await n.page.close();
   });
 
-  it("kit 0.12.11: an approver's [보내기] in a Telegram customer's composer is drafted and approved by the bridge at once (보냈습니다 — 30초 안에 [보내기 취소]) and [보내기 취소] stops it; staff see [승인 요청] only", async () => {
+  it("kit 0.12.11: an approver's [보내기] in a Telegram customer's composer is drafted and approved by the bridge at once (보냈습니다 — 30초 안에 [보내기 취소]) and [보내기 취소] stops it - the web API's at once (kit 0.12.11 review M1); the button goes when the window's countdown ends; staff see [승인 요청] only", async () => {
     await seedTelegram(db);
-    // the VM with Telegram sending on and its 30 s cancel window (the request wakes this bridge)
-    bridge = new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => new Date("2026-10-11T02:00:00Z"), log: () => {}, telegramSend: true, sendDelaySeconds: 30 });
+    // the VM with Telegram sending on and its 30 s cancel window (the request wakes this bridge); the web API on the same
+    // clock; the page's clock 5 s later
+    const T0 = new Date("2026-10-11T02:00:00Z");
+    apiNow = T0;
+    bridge = new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => T0, log: () => {}, telegramSend: true, sendDelaySeconds: 30 });
     await bridge.runOnce();
     const C = SEED_TG.customer_id;
     const text = "Your Sorento leaves on Friday.";
@@ -1302,13 +1377,14 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
     expect(s1.problems).toEqual([]);
     await s1.page.close();
 
-    const { page, problems } = await open(OWNER, true);
+    const { page, problems } = await open(OWNER, true, {}, (p) => p.clock.setFixedTime(new Date(T0.getTime() + 5_000)));
     await page.waitForSelector("#rolePill");
     await page.click('nav button[data-tab="chat"]');
     await page.click(`button.contact[data-customer="${C}"]`);
     const thread = page.locator("section.thread");
     const now = thread.locator('button[data-act="send-now"]');
     expect(await now.isVisible()).toBe(true);
+    expect(await now.getAttribute("title")).toBe("바로 보내기 — 회사 Telegram 계정으로 (30초 안에 [보내기 취소])");
     expect(await thread.locator(".winline").textContent()).toBe("Telegram — [보내기]는 바로 회사 계정으로 보냅니다(30초 안 취소) · [승인 요청]은 발송 승인으로");
     // no account in the text: no tick shown
     await page.fill("#draftText", `  ${text}  `);
@@ -1319,21 +1395,68 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
     expect(asked).toEqual([expect.objectContaining({ kind: "MESSAGE_DRAFT", customer_id: C, text, actor: OWNER, via: "web", send_now: true, shown_sha256: createHash("sha256").update(text, "utf8").digest("hex") })]);
     const id = String(asked[0]!.id);
     expect(await new CrmRepository(db).getDispatch(`draft-${id}`)).toMatchObject({ status: "approved", decided_by: `web:${OWNER}`, decision_note: SEND_NOW_NOTE });
-    // the composer: sent, [보내기 취소] until the sender takes it; the typed text is gone
+    // the composer: sent, [보내기 취소] while the window lasts (25 s left by the page's clock); the typed text is gone
     const box = thread.locator('[data-send-now="queued"]');
     await box.waitFor();
     expect(await box.textContent()).toContain("보냈습니다 — 30초 안에 [보내기 취소]");
     expect(await page.inputValue("#draftText")).toBe("");
     await page.waitForSelector(`[data-dispatch-bubble="draft-${id}"] [data-act="send-cancel"]`);
+    expect(await thread.locator(`[data-dispatch-bubble="draft-${id}"] .bmeta`).textContent()).toContain("보낼 차례 (25초)");
     await box.locator('[data-act="send-cancel"]').click();
     await page.waitForFunction(() => /보내기를 취소했습니다/.test(document.getElementById("toast")?.textContent ?? ""), null, { timeout: 15_000 });
     const row = await db.query<{ send_state: string; send_error: string }>("SELECT send_state, send_error FROM crm_dispatches WHERE dispatch_id = $1", [`draft-${id}`]);
     expect(row.rows[0]).toEqual({ send_state: "failed", send_error: SEND_CANCELLED });
+    // done by the web API, not a pass: its claim
+    const cancels = [...store.objects.keys()].filter((n) => /^requests\/[0-9a-f]{32}\.json$/.test(n)).map((n) => store.json(n)!).filter((r) => r.kind === "DISPATCH_CANCEL");
+    expect(cancels).toEqual([expect.objectContaining({ dispatch_id: `draft-${id}`, actor: OWNER, via: "web" })]);
+    expect((await db.query("SELECT claimed_by, ok FROM crm_cloud_requests WHERE request_id = $1", [cancels[0]!.id])).rows).toEqual([{ claimed_by: "web-api", ok: true }]);
     await page.waitForSelector('[data-send-now="failed"]');
     expect(await thread.locator('[data-send-now="failed"]').textContent()).toBe(`보내지 못함: ${SEND_CANCELLED}`);
     expect(await thread.locator(`[data-dispatch-bubble="draft-${id}"] [data-act="send-cancel"]`).count()).toBe(0);
+    // another [보내기]: its [보내기 취소] goes when the window's countdown ends (the VM would refuse it then)
+    await page.fill("#draftText", "Second message.");
+    await now.click();
+    await page.waitForSelector('[data-send-now="queued"] [data-act="send-cancel"]');
+    const second = [...store.objects.keys()].filter((n) => /^requests\/[0-9a-f]{32}\.json$/.test(n)).map((n) => store.json(n)!).find((r) => r.text === "Second message.")!;
+    await page.waitForSelector(`[data-dispatch-bubble="draft-${second.id}"] [data-act="send-cancel"]`);
+    await page.clock.setFixedTime(new Date(T0.getTime() + 30_000));
+    await page.waitForSelector('[data-send-now="queued"] [data-act="send-cancel"]', { state: "hidden" });
+    await page.waitForSelector(`[data-dispatch-bubble="draft-${second.id}"] [data-act="send-cancel"]`, { state: "hidden" });
+    expect(await thread.locator(`[data-dispatch-bubble="draft-${second.id}"] .bmeta`).textContent()).toContain("보낼 차례 ·");
     expect(problems).toEqual([]);
     await page.close();
+  });
+
+  it("kit 0.12.11 review (L7): the screen says the VM's window - its seconds in every [보내기] text; at 0 nothing of a window and no [보내기 취소]", async () => {
+    await seedTelegram(db);
+    const T0 = new Date("2026-10-11T02:00:00Z");
+    apiNow = T0;
+    const C = SEED_TG.customer_id;
+    for (const [delay, line, title, said] of [
+      [45, "Telegram — [보내기]는 바로 회사 계정으로 보냅니다(45초 안 취소) · [승인 요청]은 발송 승인으로", "바로 보내기 — 회사 Telegram 계정으로 (45초 안에 [보내기 취소])", "보냈습니다 — 45초 안에 [보내기 취소]"],
+      [0, "Telegram — [보내기]는 바로 회사 계정으로 보냅니다 · [승인 요청]은 발송 승인으로", "바로 보내기 — 회사 Telegram 계정으로", "보냈습니다"],
+    ] as const) {
+      bridge = new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => T0, log: () => {}, telegramSend: true, sendDelaySeconds: delay });
+      await bridge.runOnce();
+      expect((store.json(STATE_FILES.customers) as { channels: Record<string, unknown> }).channels).toEqual({ telegram_send: true, whatsapp_send: false, send_delay_seconds: delay });
+      const { page, problems } = await open(OWNER, true, {}, (p) => p.clock.setFixedTime(new Date(T0.getTime() + 5_000)));
+      await page.waitForSelector("#rolePill");
+      await page.click('nav button[data-tab="chat"]');
+      await page.click(`button.contact[data-customer="${C}"]`);
+      const thread = page.locator("section.thread");
+      expect([delay, await thread.locator(".winline").textContent(), await thread.locator('button[data-act="send-now"]').getAttribute("title")]).toEqual([delay, line, title]);
+      await page.fill("#draftText", `Window ${delay}.`);
+      await thread.locator('button[data-act="send-now"]').click();
+      await page.waitForFunction((t) => (document.getElementById("toast")?.textContent ?? "") === t, said, { timeout: 15_000 });
+      await thread.locator('[data-send-now="queued"]').waitFor();
+      expect([delay, await thread.locator('[data-send-now="queued"]').textContent()]).toEqual([delay, expect.stringContaining(said)]);
+      await page.click("#refresh");
+      await thread.locator(".bubble", { hasText: `Window ${delay}.` }).waitFor();
+      // [보내기 취소]: under the composer, on the bubble and in 최근 결정 - none without a window
+      expect([delay, await thread.locator('[data-act="send-cancel"]').count(), await page.locator('li[data-decided] [data-act="send-cancel"]').count()]).toEqual([delay, delay ? 2 : 0, delay ? 1 : 0]);
+      expect(problems).toEqual([]);
+      await page.close();
+    }
   });
 
   it("kit 0.12.11: the template dialog's [보내기] - the text the screen showed (the VM's {{buyer_name}} kept as a slot) is the VM's, so the bridge approves it at once; staff's dialog has [승인 요청] only", async () => {
@@ -1383,6 +1506,87 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
     expect(problems).toEqual([]);
     await page.close();
   });
+
+  it("kit 0.12.11 review (L1 · L2 · L6): the template dialog's [보내기] with ERP rows ticked out of the list's order, an ERP buyer name the VM tidies (doubled spaces), G9's account (T04) and a placeholder ERP name - each goes at once: the screen's text and fingerprint are the VM's", async () => {
+    await seedTelegram(db);
+    const templates = new TemplateRepository(db);
+    await templates.seed("2026-10-10T00:00:00Z");
+    await templates.approve("all", "Owner Test", "2026-10-10T01:00:00Z");
+    // the ERP: the customer's buyer with a name typed with doubled spaces, two contracts (newest first in buyers.json), G9's account
+    const KZ = "KZ.TEST BUYER";
+    const { rows } = await db.query<{ id: string }>(
+      `INSERT INTO crm_erp_imports (source, file_name, close_date, imported_at, status, buyers, contracts)
+       VALUES ('drive', '재고관리대장_원장_마감_20261010.json', '2026-10-10', '2026-10-10T23:30:00Z', 'ok', 1, 2) RETURNING import_id::text AS id`,
+    );
+    await db.query("INSERT INTO crm_erp_buyers (code, iso, name, phones, aliases, import_id) VALUES ($1, 'KZ', 'TEST  BUYER', '{}'::text[], '[]'::jsonb, $2::bigint)", [KZ, rows[0]!.id]);
+    const line = (vid: string, v: unknown[]) =>
+      db.query(
+        `INSERT INTO crm_erp_contracts (erp_vid, buyer_code, contract_no, contract_date, model, year, vin_tail, amount_krw, received_krw, status, paid_date, out_date, shipped, doc, import_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::bigint)`,
+        [vid, KZ, ...v, rows[0]!.id],
+      );
+    await line("V1", ["G9_20261001-1", "2026-10-01", "Kia Sorento", 2021, "A12345", 30_000_000, 10_000_000, "진행", null, null, false, "P/I"]);
+    await line("V2", ["G9_20260915-2", "2026-09-15", "Hyundai Porter 2", 2020, "B23456", 20_000_000, 20_000_000, "완납", "2026-10-08", "2026-10-09", true, "정식 01차"]);
+    await db.query("INSERT INTO crm_buyer_links (customer_id, buyer_code, how, by) VALUES ($1, $2, 'manual', 'test')", [SEED_TG.customer_id, KZ]);
+    await db.query("INSERT INTO crm_erp_seller (id, name, bank, account, beneficiary, swift, account_digits) VALUES (true, 'G9 TEST TRADERS', 'TEST BANK', '000-000-001234', 'G9 TEST', 'TESTKRSE', '000000001234')");
+    const T0 = new Date("2026-10-11T02:00:00Z");
+    apiNow = T0;
+    bridge = new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => T0, log: () => {}, telegramSend: true, sendDelaySeconds: 30 });
+    await bridge.runOnce();
+    const C = SEED_TG.customer_id;
+    const dlg = (p: any) => p.locator('dialog#dlg[data-kind="template"]');
+    const asked = () => [...store.objects.keys()].filter((n) => /^requests\/[0-9a-f]{32}\.json$/.test(n)).map((n) => store.json(n)!).filter((r) => r.kind === "TEMPLATE_DRAFT");
+    const { page, problems } = await open(OWNER, true, {}, (p) => p.clock.setFixedTime(new Date(T0.getTime() + 5_000)));
+    await page.waitForSelector("#rolePill");
+    await page.click('nav button[data-tab="chat"]');
+    await page.click(`button.contact[data-customer="${C}"]`);
+    /** A type's [보내기]: the request it wrote and the text the dialog showed (its textarea - none for G9's account: not editable). */
+    const sendNow = async (type: string, set: () => Promise<void>): Promise<{ req: Record<string, unknown>; shown: string | null }> => {
+      const before = new Set(asked().map((r) => String(r.id)));
+      await page.locator('section.thread .composer button[data-act="template"]').click();
+      await dlg(page).waitFor();
+      await dlg(page).locator(`[data-tpl="${type}"] input`).click();
+      await set();
+      const shown = (await dlg(page).locator("#tplText").count()) ? await page.inputValue("#tplText") : null;
+      await page.evaluate(() => { const t = document.getElementById("toast"); if (t) t.textContent = ""; });
+      await dlg(page).locator("[data-tpl-send-now]").click();
+      await page.waitForFunction(() => /보냈습니다/.test(document.getElementById("toast")?.textContent ?? ""), null, { timeout: 15_000 });
+      const made = asked().filter((r) => !before.has(String(r.id)));
+      expect(made).toHaveLength(1);
+      return { req: made[0]!, shown };
+    };
+    // L1 · L2: T03 with V2 ticked before V1 - the rows go in the list's order; the name as the VM puts it in
+    const t03 = await sendNow("T03", async () => {
+      await dlg(page).locator('label[data-vid="V2"] input').check();
+      await dlg(page).locator('label[data-vid="V1"] input').check();
+    });
+    expect(t03.shown).toContain("Hello TEST BUYER,");
+    expect(t03.shown).toContain("Vehicle: Kia Sorento, Hyundai Porter 2 (2021, 2020)");
+    expect(t03.req).toMatchObject({ type_id: "T03", erp_vids: ["V1", "V2"], send_now: true });
+    const d03 = (await new CrmRepository(db).getDispatch(`draft-${t03.req.id}`))!;
+    expect(d03).toMatchObject({ status: "approved", decided_by: `web:${OWNER}`, body: t03.shown });
+    // L6: T04 (G9's account, ticked; its text not editable) - the preview names the account (…1234), the fingerprint too
+    const t04 = await sendNow("T04", async () => {
+      await dlg(page).locator('label[data-vid="V1"] input').check();
+      await dlg(page).locator("#tplAcct").check();
+    });
+    const BANK = "Bank: TEST BANK\nAccount No.: 000-000-001234\nBeneficiary: G9 TEST\nSWIFT: TESTKRSE";
+    const d04 = (await new CrmRepository(db).getDispatch(`draft-${t04.req.id}`))!;
+    expect(d04).toMatchObject({ status: "approved", account_included: true });
+    expect(String(d04.body)).toContain(BANK);
+    expect(t04.req).toMatchObject({ type_id: "T04", erp_vids: ["V1"], confirm_account: true, shown_sha256: createHash("sha256").update(String(d04.body).replace(BANK, "{{g9_bank:1234}}"), "utf8").digest("hex") });
+    // L2: a placeholder ERP name is no name - the VM puts in the customer's own; the screen keeps the slot for it
+    await db.query("UPDATE crm_erp_buyers SET name = 'Telegram' WHERE code = $1", [KZ]);
+    await bridge.runOnce();
+    expect((store.json(STATE_FILES.buyers) as { buyers: Array<Record<string, unknown>> }).buyers.find((b) => b.code === KZ)).toMatchObject({ name: "Telegram", text_name: null });
+    await Promise.all([page.waitForResponse((r: any) => /\/api\/v1\/state$/u.test(r.url())), page.click("#refresh")]);
+    await page.waitForTimeout(300);
+    const t10 = await sendNow("T10", async () => {});
+    expect(t10.shown).toContain("Hello {{buyer_name}},");
+    expect(await new CrmRepository(db).getDispatch(`draft-${t10.req.id}`)).toMatchObject({ status: "approved", body: t10.shown!.replace("{{buyer_name}}", `${SEED_TG.first_name} ${SEED_TG.last_name}`) });
+    expect(problems).toEqual([]);
+    await page.close();
+  }, 60_000);
 
   it("a VM that does not answer after sign-in shows why and [다시 시도] (no frozen sign-in page), at sign-in and at a reopened page", async () => {
     for (const signedIn of [false, true]) {

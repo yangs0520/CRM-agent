@@ -542,11 +542,15 @@ function syntheticBuyers(now = FIXTURE_NOW): CloudBuyers {
     vid, no: null, date: null, model: null, year: null, vin_tail: null, amount_krw: null, amount_usd: null, received_krw: 0, unpaid_krw: 0, status: "진행", close_kind: null,
     paid_date: null, last_paid_date: null, in_date: null, out_date: null, shipped: false, stock_days: null, band: null, doc: null, stage: null, stage_name: null, ...over,
   });
-  const buyer = (code: string, over: Partial<CloudBuyer>): CloudBuyer => ({
-    code, iso: null, country: null, name: code, phone: null, messenger: null, email: null, aliases: [], legacy: false, customers: [], whatsapp: null, telegram: null, contracts: [],
-    totals: { contracts: 0, open: 0, paid: 0, closed: 0, quotes: 0, billed_krw: 0, received_krw: 0, unpaid_krw: 0, last_contract_date: null, last_paid_date: null, max_stock_days: null, band: null },
-    ...over,
-  });
+  const buyer = (code: string, over: Partial<CloudBuyer>): CloudBuyer => {
+    const b: CloudBuyer = {
+      code, iso: null, country: null, name: code, phone: null, messenger: null, email: null, aliases: [], legacy: false, customers: [], whatsapp: null, telegram: null, contracts: [],
+      totals: { contracts: 0, open: 0, paid: 0, closed: 0, quotes: 0, billed_krw: 0, received_krw: 0, unpaid_krw: 0, last_contract_date: null, last_paid_date: null, max_stock_days: null, band: null },
+      ...over,
+    };
+    // kit 0.12.11 review: the name as {{buyer_name}} takes it on the VM (messages/templates.ts nameText)
+    return "text_name" in over ? b : { ...b, text_name: b.name };
+  };
   return {
     schema_version: 1,
     generated_at: new Date(now.getTime() - 60_000).toISOString(),
@@ -3920,9 +3924,9 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const thread = page.locator("section.thread");
       const bubble = (id: string) => thread.locator(`[data-dispatch-bubble="${id}"]`);
       expect(await bubble("draft-tg-02").getAttribute("data-send-state")).toBe("queued");
-      // kit 0.12.11: a queued send carries [보내기 취소] (the Apps Script screen's user is an approver)
-      expect(await bubble("draft-tg-02").locator(".bmeta").textContent()).toBe("직접 작성 · 보낼 차례 · 11:30보내기 취소");
-      expect(await bubble("draft-tg-02").locator('button[data-act="send-cancel"]').count()).toBe(1);
+      // kit 0.12.11 review (M1): no [보내기 취소] on the Apps Script screen - its request would reach the VM a pass later
+      expect(await bubble("draft-tg-02").locator(".bmeta").textContent()).toBe("직접 작성 · 보낼 차례 · 11:30");
+      expect(await bubble("draft-tg-02").locator('button[data-act="send-cancel"]').count()).toBe(0);
       expect(await bubble("draft-tg-03").locator(".bmeta").textContent()).toBe("직접 작성 · 보내는 중 · 11:20");
       // sent and delivered back by the Business bot: the company account's copy (msg-109) stands for it - one bubble, not two
       expect(await bubble("draft-tg-01").count()).toBe(0);
@@ -3994,7 +3998,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     }
   });
 
-  it("kit 0.12.11 on the Apps Script screen: no [보내기] (composers, the template dialog - two steps there); a queued Telegram send says '보낼 차례 (n초)' while its cancel window lasts and [보내기 취소] → DISPATCH_CANCEL (Code.gs) → 보내기를 취소했습니다", async () => {
+  it("kit 0.12.11 on the Apps Script screen: no [보내기] (composers, the template dialog - two steps there); a queued Telegram send says '보낼 차례 (n초)' while its cancel window lasts - and no [보내기 취소] (kit 0.12.11 review M1: the dedicated address and the VM admin page cancel at once; Code.gs still takes DISPATCH_CANCEL)", async () => {
     const st = kit012State();
     const at = (s: number) => new Date(FIXTURE_NOW.getTime() + s * 1000).toISOString();
     // draft-tg-02 approved 5 s ago on the dedicated address: 25 s of its window left (the page's clock stands at the fixture's time)
@@ -4002,23 +4006,23 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     seed(gcs, {
       ...st,
       approvals: { ...st.approvals, recent_decided: [decided, ...st.approvals.recent_decided] },
-      customers: { ...st.customers, dispatches: st.customers.dispatches.map((d) => (d.dispatch_id === "draft-tg-02" ? { ...d, send_at: at(25) } : d)) },
+      customers: { ...st.customers, channels: { ...st.customers.channels, send_delay_seconds: 30 }, dispatches: st.customers.dispatches.map((d) => (d.dispatch_id === "draft-tg-02" ? { ...d, send_at: at(25) } : d)) },
     });
     const { page, problems } = await open(1440);
     try {
-      // 최근 결정: the wait, [보내기 취소] (the Apps Script screen's user is an approver), no 'web:' made up into a name
+      // 최근 결정: the wait, no 'web:' made up into a name - and no [보내기 취소]
       const item = page.locator('li[data-decided="draft-tg-02"]');
       expect(await item.locator(".send").textContent()).toBe("보낼 차례 (25초)");
       expect(await item.locator(".send").getAttribute("data-send-at")).toBe(at(25));
-      expect(await item.locator('button[data-act="send-cancel"]').isVisible()).toBe(true);
-      expect(await page.locator('li[data-decided] button[data-act="send-cancel"]').count()).toBe(1);
-      // 대화: [승인 요청] only - in the composer and the template dialog; the queued bubble with its wait and [보내기 취소]
+      expect(await page.locator('[data-act="send-cancel"]').count()).toBe(0);
+      // 대화: [승인 요청] only - in the composer and the template dialog; the queued bubble with its wait
       await page.click('nav button[data-tab="chat"]');
       await page.click('button.contact[data-customer="cus-4"]');
       const thread = page.locator("section.thread");
       expect(await thread.locator(".winline").textContent()).toBe(TG_COMPOSER_ON);
       expect(await page.locator('[data-act="send-now"]').count()).toBe(0);
-      expect(await thread.locator('[data-dispatch-bubble="draft-tg-02"] .bmeta').textContent()).toBe("직접 작성 · 보낼 차례 (25초) · 11:30보내기 취소");
+      expect(await thread.locator('[data-dispatch-bubble="draft-tg-02"] .bmeta').textContent()).toBe("직접 작성 · 보낼 차례 (25초) · 11:30");
+      expect(await page.locator('[data-act="send-cancel"]').count()).toBe(0);
       await thread.locator('button[data-act="template"]').click();
       const dlg = page.locator('dialog#dlg[data-kind="template"]');
       await dlg.locator('[data-tpl="T04"] input').click();
@@ -4032,16 +4036,9 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await composer.locator('button[data-act="draft"], #draftSend').count()).toBeGreaterThan(0);
       expect(await composer.locator('[data-act="send-now"]').count()).toBe(0);
       expect(await composer.locator(".winline").textContent()).not.toContain("[보내기]");
-      // [보내기 취소] from 최근 결정: DISPATCH_CANCEL with the dispatch id only, answered → the toast
-      await page.click('nav button[data-tab="approvals"]');
-      await item.locator('button[data-act="send-cancel"]').click();
-      await item.locator(".status.wait").waitFor();
-      const req = lastReq();
-      expect(Object.keys(req).sort()).toEqual(["actor", "at", "dispatch_id", "gs_version", "id", "kind", "schema_version"]);
-      expect(req).toMatchObject({ kind: "DISPATCH_CANCEL", dispatch_id: "draft-tg-02", actor: OWNER });
-      answer(req);
-      await page.waitForFunction(() => /보내기를 취소했습니다 — 보내지 않습니다/.test(document.getElementById("toast")?.textContent ?? ""), null, { timeout: 5000 });
-      expect(await item.locator('button[data-act="send-cancel"]').isDisabled()).toBe(true);
+      // Code.gs still takes a DISPATCH_CANCEL (an older screen's) as before - the VM answers it
+      const id = await page.evaluate(() => new Promise<string>((ok, bad) => (window as any).google.script.run.withSuccessHandler(ok).withFailureHandler(bad).submitRequest({ kind: "DISPATCH_CANCEL", dispatch_id: "draft-tg-02" })));
+      expect(lastReq()).toMatchObject({ id, kind: "DISPATCH_CANCEL", dispatch_id: "draft-tg-02", actor: OWNER });
       expect(problems).toEqual([]);
     } finally {
       await page.close();
@@ -8136,7 +8133,7 @@ describe("the bridge's real export", () => {
       expect(keys(f), name).toEqual(keys(r));
     }
     expect(Object.keys(fake.customers).sort()).toEqual(Object.keys(real.customers).sort());
-    expect(real.customers.channels).toEqual({ telegram_send: true, whatsapp_send: false });
+    expect(real.customers.channels).toEqual({ telegram_send: true, whatsapp_send: false, send_delay_seconds: 0 });
     // what the screen shows from it: C1 linked by its number with its whole number, the Telegram customer not linked (last four only)
     expect(real.buyers.buyers.map((b) => b.code)).toEqual([ERP_AE, ERP_UZ]);
     expect(real.customers.customers.find((c) => c.customer_id === "C1")).toMatchObject({ buyer_code: ERP_UZ, buyer_how: "phone", phone_full: SEED_PHONE, tg_user_id: null });

@@ -10,7 +10,7 @@ import { ClaudeMessageClassifier, hitsFromExtraction, type ClaudeMessageLabeler 
 import { markSegments } from "../src/messages/display.js";
 import { AccountPinError } from "../src/parser/claude.js";
 import { AdminInputError, CrmRepository, MessageRepository, parseThresholdScope, SettingsStore, type Db, type MediaMeta } from "../src/storage/index.js";
-import { DispatchApprovals, SEND_CANCEL_TOO_LATE, SEND_CANCELLED, SEND_NOW_NOTE } from "../src/v6/approvals.js";
+import { DispatchApprovals, SEND_CANCEL_TOO_LATE, SEND_CANCEL_TRIED, SEND_CANCEL_WINDOW_OVER, SEND_CANCELLED, SEND_NOW_NOTE } from "../src/v6/approvals.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 let db: Db;
@@ -236,6 +236,37 @@ describe("admin screen", () => {
     expect(row(page, "draft-adm-a")).toContain(`보내지 못함: ${SEND_CANCELLED}`);
     expect(row(page, "draft-adm-a")).not.toContain("보내기 취소</button>");
     expect((await repo.getDispatch("draft-adm-a"))).toMatchObject({ status: "approved", send_cancelled_by: "kim" });
+  });
+
+  it("kit 0.12.11 review: [보내기 취소] only inside the window and for a send the sender never tried - no button and the same refusals as the screens' (SEND_CANCEL_TRIED · SEND_CANCEL_WINDOW_OVER)", async () => {
+    await new Promise((r) => server.close(r));
+    const repo = new CrmRepository(db);
+    let clock = "2026-10-10T09:00:00.000Z";
+    const approvals = new DispatchApprovals(repo, () => clock, { telegramSend: true, sendDelaySeconds: 30 });
+    server = await startAdminServer(store, { port: 0, approvals });
+    await repo.upsertCustomer({ customer_id: "CTG-adm002", name: "Tg Buyer", channel: "telegram" });
+    for (const id of ["draft-win-a", "draft-win-b"]) {
+      await repo.recordDispatch({ dispatch_id: id, inquiry_id: null, channel: "telegram", created_at: "2026-10-10T08:00:00Z", kind: "draft", subject: "직접 작성", body: "Hello", recipient_ids: ["CTG-adm002"], lot_keys: [], items: [], currency: null, drafted_by: "web:owner@example.com" });
+      await approvals.approve(id, { by: "kim" });
+    }
+    // b: the sender took it and Telegram's answer was lost (an attempt counted, put back for later)
+    await db.query("UPDATE crm_dispatches SET send_attempts = 1, next_send_at = '2026-10-10T09:01:00Z' WHERE dispatch_id = 'draft-win-b'");
+    const row = (page: string, id: string) => new RegExp(`<tr data-decided="${id}">[\\s\\S]*?</tr>`, "u").exec(page)?.[0] ?? "";
+    let res = await call("GET", "/approvals");
+    expect(row(res.text, "draft-win-a")).toContain("보내기 취소</button>");
+    expect(row(res.text, "draft-win-b")).toContain("보낼 차례 (60초 뒤 09:01:00 UTC)");
+    expect(row(res.text, "draft-win-b")).not.toContain("보내기 취소</button>");
+    const token = csrfOf(res.text);
+    res = await call("POST", "/approvals/decide", form({ csrf: token, dispatch_id: "draft-win-b", decision: "cancel", by: "kim" }));
+    expect([res.status, res.text.includes(SEND_CANCEL_TRIED)]).toEqual([400, true]);
+    // a: its window over (the sender not running) - no button, and the cancel refused
+    clock = "2026-10-10T09:00:30.000Z";
+    res = await call("GET", "/approvals");
+    expect(row(res.text, "draft-win-a")).toContain("<td>보낼 차례</td>");
+    expect(row(res.text, "draft-win-a")).not.toContain("보내기 취소</button>");
+    res = await call("POST", "/approvals/decide", form({ csrf: token, dispatch_id: "draft-win-a", decision: "cancel", by: "kim" }));
+    expect([res.status, res.text.includes(SEND_CANCEL_WINDOW_OVER)]).toEqual([400, true]);
+    expect(await repo.getDispatch("draft-win-a")).not.toHaveProperty("send_cancelled_by");
   });
 
   it("approves a plan that carries KOLON lots like any other (kit 0.12.4, owner 2026-10-19 '1:1 제시도 KOLON 포함') - a mixed and a KOLON-only plan reach the outbox", async () => {

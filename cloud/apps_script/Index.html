@@ -755,10 +755,9 @@ body.role-viewer [data-act="media-preview"] { display: none; }
   var TG_COMPOSER_ON = 'Telegram — [승인 요청] 뒤 발송 승인에서 승인하면 회사 Telegram 계정으로 나갑니다';
   var TG_COMPOSER_OFF = 'Telegram 발송 꺼짐 — VM 에서 sudo g9crm tg send on (그 전에는 Telegram 에서 직접 답하세요)';
   // [보내기] (kit 0.12.11, R18 A plan): an approver on the dedicated address sends a Telegram draft at once - the draft and its
-  // approval in one request (send_now, shown_sha256 = SHA-256 of the text shown); every Telegram approval waits 30 s first
-  // (the VM's CRM_SEND_DELAY_SECONDS), [보내기 취소] (DISPATCH_CANCEL) stops it until then
-  var TG_COMPOSER_NOW = 'Telegram — [보내기]는 바로 회사 계정으로 보냅니다(30초 안 취소) · [승인 요청]은 발송 승인으로';
-  var SEND_NOW_DONE = '보냈습니다 — 30초 안에 [보내기 취소]';
+  // approval in one request (send_now, shown_sha256 = SHA-256 of the text shown); every Telegram approval waits the VM's
+  // cancel window first (CRM_SEND_DELAY_SECONDS - sendDelay; the texts say its seconds, nothing at 0), [보내기 취소]
+  // (DISPATCH_CANCEL - on the dedicated address) stops it until then
   var ACCOUNT_CONFIRM_LABEL = '입금 계좌 = G9 계좌 확인';
   var ACCOUNT_CONFIRM_NEEDED = '입금 계좌 = G9 계좌 확인을 체크하세요 — G9 계좌가 든 글입니다';
   // the VM's refusal of a [보내기] whose text holds G9's account without the tick (messages/gates.ts ACCOUNT_CONFIRM_REQUIRED)
@@ -2182,6 +2181,18 @@ body.role-viewer [data-act="media-preview"] { display: none; }
   /* ── [보내기] · [보내기 취소] (kit 0.12.11 — R18 A plan, Q178) ── */
   /* [보내기]: an approver on the dedicated address while the VM sends Telegram (the Apps Script screen keeps [승인 요청] → [승인]) */
   function sendNowOk() { return WEB && WEB_ME.role === 'approver' && tgSend(); }
+  /*
+   * The VM's cancel window of a Telegram approval in seconds (customers.json channels.send_delay_seconds -
+   * CRM_SEND_DELAY_SECONDS, 0-600); 0 = none, also from a VM that does not say it
+   */
+  function sendDelay() {
+    var ch = S.customers && S.customers.channels, n = ch && typeof ch === 'object' ? num(ch.send_delay_seconds) : null;
+    return n !== null && n > 0 && n <= 600 && Math.floor(n) === n ? n : 0;
+  }
+  /* the composer line of [보내기], its button's title and its answer - with the window's seconds while there is one */
+  function tgComposerNow() { var s = sendDelay(); return 'Telegram — [보내기]는 바로 회사 계정으로 보냅니다' + (s ? '(' + s + '초 안 취소)' : '') + ' · [승인 요청]은 발송 승인으로'; }
+  function sendNowTitle() { var s = sendDelay(); return '바로 보내기 — 회사 Telegram 계정으로' + (s ? ' (' + s + '초 안에 [보내기 취소])' : ''); }
+  function sendNowDone() { var s = sendDelay(); return '보냈습니다' + (s ? ' — ' + s + '초 안에 [보내기 취소]' : ''); }
   /* SHA-256 (hex) of a text as UTF-8: shown_sha256 - the VM approves only the text the screen showed */
   function sha256Hex(text) {
     if (!(window.crypto && window.crypto.subtle && window.TextEncoder)) return Promise.reject(new Error('이 브라우저는 글의 지문을 만들 수 없습니다 — [승인 요청]으로 올리세요'));
@@ -2218,7 +2229,7 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     function need() { return ACCOUNT_RUN_RE.test(o.text()) || asked(); }
     var acct = acctCheck('nowAcct-' + o.key.replace(/[^A-Za-z0-9_-]/g, '_'), need(), !!UI.acct[o.key], function (ev) { UI.acct[o.key] = ev.target.checked; });
     o.ta.addEventListener('input', function () { acct.box.classList.toggle('hidden', !need()); });
-    var button = h('button', { type: 'button', class: 'btn primary', 'data-act': 'send-now', disabled: o.disabled, title: '바로 보내기 — 회사 Telegram 계정으로 (30초 안에 [보내기 취소])', onclick: function () {
+    var button = h('button', { type: 'button', class: 'btn primary', 'data-act': 'send-now', disabled: o.disabled, title: sendNowTitle(), onclick: function () {
       var text = o.text();
       if (!text) { UI.req[o.key] = { status: 'fail', error: '보낼 메시지를 입력하세요' }; renderFor(o.key); return; }
       if (Array.from(text).length > DRAFT_MAX) { UI.req[o.key] = { status: 'fail', error: '메시지는 ' + DRAFT_MAX + '자까지입니다' }; renderFor(o.key); return; }
@@ -2236,19 +2247,30 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     return found;
   }
   /* what a [보내기] did, in a word (the toast) */
-  function sendNowSaid(r) { return str(r && r.result) || SEND_NOW_DONE; }
-  /* a [보내기]'s answer under its composer: sent (30 s to cancel) with [보내기 취소] - or, after it went, where it is - or why the draft waits in 발송 승인 */
+  function sendNowSaid(r) { return str(r && r.result) || sendNowDone(); }
+  /*
+   * a [보내기]'s answer under its composer: sent, with [보내기 취소] while its window lasts (cancelOk) - or, after it went, where
+   * it is - or why the draft waits in 발송 승인
+   */
   function sendNowBox(r) {
     if (str(r.result)) return h('div', { class: 'status wait', 'data-send-now': 'held' }, [str(r.result) + ' ', h('button', { type: 'button', class: 'btn ghost small', onclick: function () { setTab('approvals'); }, text: '발송 승인 열기' })]);
     var id = 'draft-' + str(r.id), d = dispatchById(id), state = d ? str(d.send_state) : '';
     if (state && state !== 'queued') return h('div', { class: 'status ' + (state === 'failed' ? 'fail' : 'ok'), 'data-send-now': state, text: sendText(d) });
-    return h('div', { class: 'status ok', 'data-send-now': 'queued' }, [waitLabel(SEND_NOW_DONE, d), ' ', cancelButton(id), reqBox(cancelKey(id))]);
+    return h('div', { class: 'status ok', 'data-send-now': 'queued' }, [waitLabel(sendNowDone(), d), ' ', cancelOk(d) ? cancelButton(id, d && str(d.send_at)) : null, reqBox(cancelKey(id))]);
   }
+  /*
+   * [보내기 취소] is offered on the dedicated address only - its web API cancels at once, while a request of the Apps Script
+   * screen waits for the VM's next pass, mostly after the sender took the send - and only inside the VM's window: none at
+   * sendDelay 0; a queued send's while its send_at is ahead of this browser's clock (the VM refuses a late one itself:
+   * 취소 창이 지났습니다 · 발송기가 이미 보내기를 시도했습니다). d null: a [보내기] the state files do not show yet
+   */
+  function cancelOk(d) { return WEB && sendDelay() > 0 && (!d || !!sendWait(d)); }
   function cancelKey(id) { return 'd:' + id + ':cancel'; }
-  /* [보내기 취소] (DISPATCH_CANCEL - approvers; the VM refuses once the sender took it) */
-  function cancelButton(id) {
+  /* [보내기 취소] (DISPATCH_CANCEL - approvers); until: its window's end (send_at) - the button goes when its countdown does (sendTick) */
+  function cancelButton(id, until) {
     var k = cancelKey(id), done = !!UI.req[k] && UI.req[k].status === 'ok';
-    return h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'send-cancel', 'data-cancel': id, disabled: busy(k) || done,
+    if (until && sendWait({ send_at: until })) sendTick();
+    return h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'send-cancel', 'data-cancel': id, 'data-cancel-until': until || null, disabled: busy(k) || done,
       onclick: function () { send(k, { kind: 'DISPATCH_CANCEL', dispatch_id: id }, '보내기 취소'); } }, ['보내기 취소']);
   }
   /* a queued send's wait: ' (n초)' while its cancel window lasts (send_at - the approval + CRM_SEND_DELAY_SECONDS), '' after it */
@@ -2272,6 +2294,9 @@ body.role-viewer [data-act="media-preview"] { display: none; }
         el.textContent = str(el.getAttribute('data-send-text')) + w;
         if (w) live += 1;
       });
+      Array.prototype.forEach.call(document.querySelectorAll('[data-cancel-until]'), function (el) {
+        if (sendWait({ send_at: el.getAttribute('data-cancel-until') })) live += 1; else el.classList.add('hidden');
+      });
       if (!live) { clearInterval(sendTimer); sendTimer = null; }
     }, 1000);
   }
@@ -2281,11 +2306,14 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     parts.filter(Boolean).forEach(function (x, i) { if (i) out.push(' · '); out.push(x); });
     return h('span', null, out);
   }
-  /* an approved Telegram message waiting for the sender (queued): [보내기 취소] and its answer, on its bubble and in 최근 결정 */
+  /*
+   * an approved Telegram message waiting for the sender (queued) inside its window (cancelOk): [보내기 취소] and its answer, on
+   * its bubble and in 최근 결정
+   */
   function queuedTools(d) {
-    if (!d || d.status !== 'approved' || str(d.send_state) !== 'queued') return null;
+    if (!d || d.status !== 'approved' || str(d.send_state) !== 'queued' || !cancelOk(d)) return null;
     var id = str(d.dispatch_id);
-    return h('span', { class: 'send-cancel', 'data-queued': id }, [cancelButton(id), reqBox(cancelKey(id))]);
+    return h('span', { class: 'send-cancel', 'data-queued': id }, [cancelButton(id, str(d.send_at)), reqBox(cancelKey(id))]);
   }
   function inqLine(e) {
     var sr = e.search || {}, be = str(sr.backend);
@@ -2433,7 +2461,7 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     var closed = tg ? !tgOn : !w.open;
     var count = h('span', { class: 'muted', id: 'draftCount', text: Array.from(UI.drafts[id] || '').length + ' / ' + DRAFT_MAX + '자' });
     var ta = h('textarea', { id: 'draftText', maxlength: String(DRAFT_MAX), rows: '2', 'aria-label': '보낼 메시지', disabled: closed || revoked,
-      placeholder: revoked ? '수신 거부한 고객 — 보낼 수 없습니다' : tg ? (tgOn ? (sendNowOk() ? TG_COMPOSER_NOW : TG_COMPOSER_ON) : TG_COMPOSER_OFF) : closed ? '24시간 창이 닫혀 자유 메시지를 쓸 수 없습니다' : '메시지 입력 — [승인 요청] 뒤 발송 승인에서 승인해야 나갑니다',
+      placeholder: revoked ? '수신 거부한 고객 — 보낼 수 없습니다' : tg ? (tgOn ? (sendNowOk() ? tgComposerNow() : TG_COMPOSER_ON) : TG_COMPOSER_OFF) : closed ? '24시간 창이 닫혀 자유 메시지를 쓸 수 없습니다' : '메시지 입력 — [승인 요청] 뒤 발송 승인에서 승인해야 나갑니다',
       value: UI.drafts[id] || '', oninput: function (e) { UI.drafts[id] = e.target.value; count.textContent = Array.from(e.target.value).length + ' / ' + DRAFT_MAX + '자'; } });
     var go = h('button', { type: 'button', class: 'btn primary', id: 'draftSend', 'data-act': 'draft', disabled: closed || revoked || busy(key) }, ['승인 요청', icon('arrow')]);
     go.addEventListener('click', function () {
@@ -2448,7 +2476,7 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     // [정형 문구]: Telegram customers only (kit 0.12.0 - the VM sends nothing on WhatsApp)
     var tpl = tg ? tplButton(closed || revoked || busy(key), function () { templateDialog({ customer_id: id }); }) : null;
     return h('div', { class: 'composer' }, [
-      h('div', { class: 'winline' + (closed || revoked ? ' closed' : '') }, [icon('clock'), revoked ? '수신 거부한 고객 — 메시지를 보낼 수 없습니다' : tg ? (tgOn ? (now ? TG_COMPOSER_NOW : TG_COMPOSER_ON) : TG_COMPOSER_OFF)
+      h('div', { class: 'winline' + (closed || revoked ? ' closed' : '') }, [icon('clock'), revoked ? '수신 거부한 고객 — 메시지를 보낼 수 없습니다' : tg ? (tgOn ? (now ? tgComposerNow() : TG_COMPOSER_ON) : TG_COMPOSER_OFF)
         : windowText(w) + (closed && w.known ? ' — 자유 메시지 불가, 승인된 템플릿만 (템플릿은 다음 판)' : '')]),
       c.first_contact === true ? h('div', { class: 'composer-marks' }, [firstBadge()]) : null,
       h('div', { class: 'composer-box' }, [ta, h('div', { class: 'composer-tools' }, [count, h('span', { class: 'sp' }), tpl, go, now && now.button])]),
@@ -2922,7 +2950,7 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     var first = !why && (tc ? tc.first_contact === true : true);
     return h('div', { class: 'composer', 'data-composer': 'buyer' }, [
       h('div', { class: 'winline' + (why ? ' closed' : ''), 'data-why': off ? 'off' : none ? 'none' : revoked ? 'revoked' : null }, [icon(why ? 'lock' : 'send'),
-        why || (now ? TG_COMPOSER_NOW : 'Telegram — 승인 뒤 회사 Telegram 계정으로 보냅니다') + (tc ? ' · 받는 고객 ' + buyerTgWho(b, tc) : ' · Telegram 고객은 처음 보낼 때 만듭니다')]),
+        why || (now ? tgComposerNow() : 'Telegram — 승인 뒤 회사 Telegram 계정으로 보냅니다') + (tc ? ' · 받는 고객 ' + buyerTgWho(b, tc) : ' · Telegram 고객은 처음 보낼 때 만듭니다')]),
       why ? openIn(b) : null,
       first ? h('div', { class: 'composer-marks' }, [firstBadge()]) : null,
       h('div', { class: 'composer-box' }, [ta, h('div', { class: 'composer-tools' }, [count, h('span', { class: 'sp' }),
@@ -3593,8 +3621,16 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     if (pg) v.page_url = pageAddress(pg);
     return v;
   }
-  /* the ERP buyer's name ({{buyer_name}} on the screen), '' without one */
-  function tplErpName(ctx) { return str(ctx.buyer && ctx.buyer.name).trim(); }
+  /*
+   * the ERP buyer's name ({{buyer_name}} on the screen) as the VM puts it in - buyers.json text_name (messages/templates.ts
+   * nameText: one line, white space collapsed, 80 characters; null for a placeholder - no name) -, '' without one; a VM
+   * before kit 0.12.11's review sends no text_name: the name trimmed
+   */
+  function tplErpName(ctx) {
+    var b = ctx.buyer;
+    if (b && own(b, 'text_name')) return b.text_name === null ? '' : str(b.text_name);
+    return str(b && b.name).trim();
+  }
   /*
    * A contract line's currency as the VM reads it (messages/templates.ts rowCurrency): the ERP document's (buyers.json
    * currency, ctDoc.terms.currency); none on record - KRW when the line has no dollar amount, else not known ('')
@@ -3636,6 +3672,12 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     return { parts: parts, text: text, miss: miss, vm: vm, bank: vm.indexOf('g9_bank') >= 0, left: parts.some(function (p) { return p.t != null && p.t.indexOf('{{') >= 0; }) };
   }
   function varName(n) { return own(TPL_VAR_NAME, n) ? TPL_VAR_NAME[n] : n; }
+  /*
+   * A preview's text as [보내기] fingerprints it: {{g9_bank}} names the account the screen showed - {{g9_bank:<last 4 digits>}}
+   * of templates.json seller, as the VM names the one it puts in (cloud/bridge.ts g9BankSlot) - so an account an ERP import
+   * changed in between holds the send in 발송 승인 instead of sending it
+   */
+  function tplShown(text) { var s = tplSeller(); return s ? text.split('{{g9_bank}}').join('{{g9_bank:' + str(s.account_last4) + '}}') : text; }
   /*
    * [정형 문구] (Telegram only): an active type -> its language -> the linked buyer's ERP rows when the type uses ERP values
    * -> B/L · vessel · ETA when it asks -> the page when it carries a page link -> the preview (rendered here, missing values in
@@ -3753,7 +3795,7 @@ body.role-viewer [data-act="media-preview"] { display: none; }
       body.push(dlgError());
       openDialog('정형 문구', body, [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }),
         h('button', { type: 'button', class: 'btn primary', 'data-act': 'tpl-send', disabled: !t || busy(key), onclick: submit }, ['승인 요청', icon('arrow')]),
-        sendNowOk() ? h('button', { type: 'button', class: 'btn primary', 'data-act': 'send-now', 'data-tpl-send-now': '', disabled: !t || busy(key), title: '바로 보내기 — 회사 Telegram 계정으로 (30초 안에 [보내기 취소])',
+        sendNowOk() ? h('button', { type: 'button', class: 'btn primary', 'data-act': 'send-now', 'data-tpl-send-now': '', disabled: !t || busy(key), title: sendNowTitle(),
           onclick: function () { submit(true); } }, ['보내기', icon('send')]) : null], 'template');
     }
     /* now: [보내기] (kit 0.12.11) - the same request with send_now, the fingerprint of the text shown and the account tick */
@@ -3769,7 +3811,9 @@ body.role-viewer [data-act="media-preview"] { display: none; }
       if (r.left) return dlgFail('채우지 않은 칸({{ … }})이 남아 있습니다');
       var req = { kind: 'TEMPLATE_DRAFT', type_id: t.type_id, version: t.version, lang: st.lang };
       if (to.customer_id) req.customer_id = to.customer_id; else req.buyer_code = to.buyer_code;
-      if (tplUses(t, TPL_ERP_VARS) && st.vids.length) req.erp_vids = st.vids.slice();
+      // the ticked rows in the list's order: the preview's (tplValues), and the VM joins them in the request's (contractRows)
+      var vids = ctx.rows.map(rowVid).filter(function (v, i, all) { return st.vids.indexOf(v) >= 0 && all.indexOf(v) === i; });
+      if (tplUses(t, TPL_ERP_VARS) && vids.length) req.erp_vids = vids;
       TPL_MANUAL.forEach(function (f) { var s = st.manual[f[0]].trim(); if (s && tplUses(t, [f[0]])) { req.manual = req.manual || {}; req.manual[f[0]] = s; } });
       if (tplUses(t, ['page_url'])) req.web_draft_id = st.page;
       var text = (st.text == null ? r.text : st.text).trim();
@@ -3787,8 +3831,8 @@ body.role-viewer [data-act="media-preview"] { display: none; }
         if (r.bank && !st.acct) return dlgFail(ACCOUNT_CONFIRM_NEEDED);
         if (r.bank) req.confirm_account = true;
         closeDialog();
-        // the text shown: the edited text as sent, else the preview's text with the VM's slots as {{slot}}
-        sendNow(key, req, req.body != null ? req.body : r.text.trim(), '정형 문구 보내기');
+        // the text shown: the edited text as sent, else the preview's text with the VM's slots as {{slot}} (tplShown)
+        sendNow(key, req, req.body != null ? req.body : tplShown(r.text.trim()), '정형 문구 보내기');
         return;
       }
       closeDialog();

@@ -39,10 +39,13 @@
  * [보내기 취소], DISPATCH_CANCEL) ends it - send_state failed, send_error SEND_CANCELLED, who in data.send_cancelled_by;
  * a send the sender took (sending · sent) cannot be cancelled: the company account's message cannot be taken back.
  * A cancelled send is no offer: the AAA marking, the METHOD 4 report and the deal moves leave it out (notCancelledSql).
+ * Kit 0.12.11 review (L3 · L4): only inside the window (cancelWindowEnd) - once it is over the offer counts as sent
+ * (notCancelledSql with a time), so a later cancel is refused (SEND_CANCEL_WINDOW_OVER - `tg send off` stops sending);
+ * so is one of a send the sender tried before (an attempt counted: it may have gone - SEND_CANCEL_TRIED).
  */
 import { buyerProposalWithdrawn, ACCOUNT_CONFIRM_REQUIRED, BUYER_PROPOSAL_WITHDRAWN, draftGates, DraftGateError, isProposalDraft, PROPOSAL_WITHDRAWN, proposalWithdrawn } from "../messages/gates.js";
 import type { Queryable } from "../storage/db.js";
-import { CrmRepository, DispatchStateError, notCancelledSql, SEND_CANCELLED, type DispatchRow, type OutboxMessage } from "../storage/repository.js";
+import { cancelWindowEnd, CrmRepository, DispatchStateError, notCancelledSql, SEND_CANCELLED, type DispatchRow, type OutboxMessage, type SendWindowColumns } from "../storage/repository.js";
 import { tgSendEnabledFromEnv } from "../telegram/config.js";
 import { consentBlocks } from "./targeting.js";
 
@@ -53,7 +56,7 @@ export const WEB_RELEASE_SOURCE = "web-release";
 export const TG_SEND_REFUSED = "Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on";
 /** Why a draft to an ERP buyer is refused: a customer linked to the buyer (on any channel) withdrew consent. */
 export const BUYER_WITHDRAWN = "이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — 보내지 않습니다";
-export { notCancelledSql, SEND_CANCELLED };
+export { cancelWindowEnd, notCancelledSql, SEND_CANCELLED };
 /**
  * The decision note of a [보내기] (kit 0.12.11, cloud/bridge.ts sendNow - the dedicated address's approver made the draft
  * and approved it in one press): the admin page and the screens show it.
@@ -63,6 +66,16 @@ export const SEND_NOW_NOTE = "바로 보내기 — 전용 주소 로그인";
 export const SEND_CANCEL_TOO_LATE = "이미 보내는 중이거나 보냈습니다 — 취소할 수 없습니다";
 /** Why a cancel is refused: not an approved Telegram send waiting for the sender (WhatsApp, still pending, failed, rejected). */
 export const SEND_CANCEL_NOTHING = "보낼 차례인 Telegram 발송이 아닙니다 — 취소할 것이 없습니다";
+/**
+ * Kit 0.12.11 review (L3): the sender tried it already (an attempt counted - a NETWORK failure whose answer was lost, a
+ * claim left over by a crash): the message may be with the customer, so "보내지 않습니다" would not be true.
+ */
+export const SEND_CANCEL_TRIED = "발송기가 이미 보내기를 시도했습니다 — 고객에게 갔을 수 있어 취소할 수 없습니다";
+/**
+ * Kit 0.12.11 review (L4): the cancel window is over (now >= next_send_at, or the sender took it and Telegram put it back
+ * for later) - the offer already counts as sent (AAA marking, deal moves); only switching sending off stops it now.
+ */
+export const SEND_CANCEL_WINDOW_OVER = "취소 창이 지났습니다 — 보내기를 멈추려면 VM 에서 sudo g9crm tg send off (모든 Telegram 발송이 멈춤)";
 
 /** Why an approval is refused: the recipient withdrew consent; and the same for a draft to an ERP buyer. */
 const RECIPIENT_WITHDRAWN = "받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요";
@@ -117,7 +130,10 @@ export class SendUnavailableError extends Error {
   override name = "SendUnavailableError";
 }
 
-/** A cancel that cannot be done (kit 0.12.11): SEND_CANCEL_TOO_LATE, SEND_CANCEL_NOTHING or no such dispatch. */
+/**
+ * A cancel that cannot be done (kit 0.12.11): SEND_CANCEL_TOO_LATE, SEND_CANCEL_NOTHING, SEND_CANCEL_TRIED,
+ * SEND_CANCEL_WINDOW_OVER or no such dispatch.
+ */
 export class SendCancelError extends Error {
   override name = "SendCancelError";
 }
@@ -229,17 +245,20 @@ export class DispatchApprovals {
   }
 
   /**
-   * Kit 0.12.11 (DISPATCH_CANCEL - the screens' [보내기 취소], the admin page's): an approved Telegram send the tg-user
-   * sender has not taken yet ends here - the row locked, send_state failed, send_error SEND_CANCELLED, who and when in
-   * data.send_cancelled_by · send_cancelled_at. "already" when it was cancelled before (the same request again); a send
-   * the sender took (sending) or sent is refused (SEND_CANCEL_TOO_LATE), anything else not waiting to be sent too.
+   * Kit 0.12.11 (DISPATCH_CANCEL - the dedicated address's [보내기 취소] (its web API, at once), the admin page's, a
+   * request of the Apps Script screen): an approved Telegram send inside its cancel window ends here - the row locked,
+   * send_state failed, send_error SEND_CANCELLED, who and when in data.send_cancelled_by · send_cancelled_at. "already"
+   * when it was cancelled before (the same request again); a send the sender took (sending) or sent is refused
+   * (SEND_CANCEL_TOO_LATE), anything else not waiting to be sent too (SEND_CANCEL_NOTHING). Kit 0.12.11 review: one the
+   * sender tried before (SEND_CANCEL_TRIED - it may have gone) and one whose window is over (SEND_CANCEL_WINDOW_OVER -
+   * now >= next_send_at, or put back by the sender: the offer counts as sent from then on) are refused as well.
    */
   async cancel(dispatchId: string, who: Pick<Decider, "by">): Promise<"cancelled" | "already"> {
     const { by } = decider({ by: who.by });
     const at = this.now();
     return this.repo.db.transaction(async (tx) => {
-      const { rows } = await tx.query<{ status: string; send_state: string | null; send_error: string | null }>(
-        "SELECT status, send_state, send_error FROM crm_dispatches WHERE dispatch_id = $1 FOR UPDATE",
+      const { rows } = await tx.query<SendWindowColumns>(
+        "SELECT status, send_state, send_error, send_attempts, next_send_at FROM crm_dispatches WHERE dispatch_id = $1 FOR UPDATE",
         [dispatchId],
       );
       const r = rows[0];
@@ -247,6 +266,9 @@ export class DispatchApprovals {
       if (r.send_state === "failed" && r.send_error === SEND_CANCELLED) return "already";
       if (r.send_state === "sending" || r.send_state === "sent") throw new SendCancelError(SEND_CANCEL_TOO_LATE);
       if (r.status !== "approved" || r.send_state !== "queued") throw new SendCancelError(SEND_CANCEL_NOTHING);
+      if (Number(r.send_attempts ?? 0) > 0) throw new SendCancelError(SEND_CANCEL_TRIED);
+      const end = cancelWindowEnd(r);
+      if (end === null || Date.parse(at) >= Date.parse(end)) throw new SendCancelError(SEND_CANCEL_WINDOW_OVER);
       await tx.query(
         `UPDATE crm_dispatches SET send_state = 'failed', send_error = $2,
                 data = data || jsonb_build_object('send_cancelled_by', $3::text, 'send_cancelled_at', $4::text)
