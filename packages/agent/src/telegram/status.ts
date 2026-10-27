@@ -7,7 +7,7 @@
  *
  *   {"at", "bot": {username, business} | null, "webhook": {set, ours, pending, last_error_at, last_error, error_kind} | null,
  *    "connections": {allowed, pending, denied, disabled, can_reply, extra_rights}, "inbox": {pending, held, parked},
- *    "media": {pending, failed, too_large}, "last_update_at"}
+ *    "media": {pending, failed, too_large, previews}, "last_update_at"}
  *
  * bot / webhook come from the Bot API (getMe hourly, getWebhookInfo every 5 minutes) and are null until a call
  * succeeded. A failed call keeps the last values and sets webhook.error_kind (AUTH = the token is refused); before any
@@ -15,10 +15,12 @@
  * shown only while no update has arrived since it happened. Business accounts are counted once each (allowed, pending
  * = waiting for a decision - `sudo g9crm tg status` → `sudo g9crm tg allow <사용자 ID>` - with a connection that is on,
  * denied); disabled, can_reply and extra_rights count connections. inbox.held counts rows waiting for that decision (or
- * for the Bot API to know their connection); a row deferred through a Bot API outage is pending.
+ * for the Bot API to know their connection); a row deferred through a Bot API outage is pending. media.previews (kit
+ * 0.12.11) counts the screen copies of customers' images held now (crm_message_previews, kept 14 days).
  */
 import { chmodSync, renameSync, writeFileSync } from "node:fs";
 import { tgTime, type TgWebhookInfo } from "@crm/contracts";
+import { MessagePreviewRepository } from "../storage/previews.js";
 import type { TelegramRepository, TgConnectionWithOwner } from "../storage/telegram.js";
 import { redactTg, TgApiError, type TgBotApiLike } from "./bot-api.js";
 import { TG_WEBHOOK_PATH } from "./config.js";
@@ -75,7 +77,7 @@ export interface TgStatusFile {
   webhook: TgWebhookState | null;
   connections: TgConnectionCounts;
   inbox: { pending: number; held: number; parked: number };
-  media: { pending: number; failed: number; too_large: number };
+  media: { pending: number; failed: number; too_large: number; previews: number };
   last_update_at: string | null;
 }
 
@@ -213,7 +215,7 @@ export async function buildTgStatus(tg: TelegramRepository, remote: Pick<TgRemot
     webhook,
     connections: connectionCounts(await tg.listConnections()),
     inbox: { pending: inbox.pending, held: inbox.held, parked: inbox.parked },
-    media: { pending: media.pending, failed: media.failed, too_large: media.too_large },
+    media: { pending: media.pending, failed: media.failed, too_large: media.too_large, previews: await new MessagePreviewRepository(tg.db).count() },
     last_update_at: lastUpdateAt,
   };
 }

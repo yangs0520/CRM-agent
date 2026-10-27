@@ -21,7 +21,9 @@
  * temporary failures are not counted there), or past TG_TRANSIENT_DAYS of temporary ones (the Bot API or the bucket
  * unreachable, overloaded or refusing credentials, Telegram's "file is temporarily unavailable") - Telegram's file ids
  * stay valid, so a long outage only delays the copy; `crm tg-media-retry` puts failed rows back. An edit that replaces
- * the attachment re-queues the row with the new file (the earlier object stays in the bucket).
+ * the attachment re-queues the row with the new file (the earlier object stays in the bucket). Kit 0.12.11: a customer's
+ * image row also names the size its screen copy is made from (preview_* - storage/previews.ts, messages/previews.ts); a
+ * replaced attachment drops the earlier copy's row.
  *
  * A delete that comes before its message (inbox rows are retried on their own clocks, so a deferred message can come
  * after its delete) leaves a mark under the message's external id (crm_tg_deleted, TG_DELETE_MARK_DAYS): the message
@@ -30,6 +32,7 @@
 import type { MediaMeta, StoredMessage } from "./messages.js";
 import { cleanAddressBookName, INBOX_MAX_ATTEMPTS, MessageRepository } from "./messages.js";
 import type { Db, Queryable } from "./db.js";
+import { MessagePreviewRepository } from "./previews.js";
 
 const json = (v: unknown): string => JSON.stringify(v);
 const iso = (v: Date | string | null): string | null => (v === null ? null : new Date(v).toISOString());
@@ -281,6 +284,17 @@ export interface TgMediaInput {
   mime_type?: string | null;
   /** file_size as the sender's app declared it. */
   size?: number | null;
+  /** Kit 0.12.11: the photo size or thumbnail a customer's image's screen copy is made from (null = none, or the file itself). */
+  preview?: TgMediaPreviewSource | null;
+}
+
+/** crm_tg_media.preview_* (kit 0.12.11). */
+export interface TgMediaPreviewSource {
+  file_id: string;
+  file_unique_id: string;
+  size: number | null;
+  w: number;
+  h: number;
 }
 
 export interface TgMediaRow {
@@ -294,6 +308,9 @@ export interface TgMediaRow {
   size: number | null;
   attempts: number;
   created_at: string;
+  /** Kit 0.12.11: the message's direction (in = a customer's: the only ones with a screen copy). */
+  direction: string | null;
+  preview: TgMediaPreviewSource | null;
 }
 
 export interface TgMediaResult {
@@ -851,10 +868,13 @@ export class TelegramRepository {
   async addMedia(rows: readonly TgMediaInput[], q: Queryable = this.db, opts: { skip?: boolean } = {}): Promise<number> {
     let added = 0;
     for (const r of rows) {
+      // a skipped (echo) attachment gets no screen copy: its preview source is not kept
+      const p = opts.skip ? null : (r.preview ?? null);
       const { rows: ins } = await q.query<{ id: string }>(
-        `INSERT INTO crm_tg_media (message_id, idx, file_id, file_unique_id, kind, mime_type, size, status) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO crm_tg_media (message_id, idx, file_id, file_unique_id, kind, mime_type, size, status, preview_file_id, preview_file_unique_id, preview_size, preview_w, preview_h)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          ON CONFLICT (message_id, idx) DO NOTHING RETURNING id::text AS id`,
-        [r.message_id, r.idx, r.file_id, r.file_unique_id, r.kind, r.mime_type ?? null, r.size ?? null, opts.skip ? "skipped" : "pending"],
+        [r.message_id, r.idx, r.file_id, r.file_unique_id, r.kind, r.mime_type ?? null, r.size ?? null, opts.skip ? "skipped" : "pending", p?.file_id ?? null, p?.file_unique_id ?? null, p?.size ?? null, p?.w ?? null, p?.h ?? null],
       );
       added += ins.length;
     }
@@ -865,31 +885,56 @@ export class TelegramRepository {
    * An edit replaced the message's attachment: the (message, idx) row takes the new file and is due at once (pending,
    * both attempt counts 0, the earlier object name, sha256 and size cleared); a row not queued yet is added. Only when
    * the file_unique_id differs - the same file needs no new copy. The earlier object stays in the bucket. True when queued.
-   * `skip`: the new file is recorded metadata-only (an echo's attachment, kit 0.12.0).
+   * `skip`: the new file is recorded metadata-only (an echo's attachment, kit 0.12.0). Kit 0.12.11: the earlier file's
+   * screen copy row goes (messages.json shows no [사진 보기] until the new file's copy is written over it).
    */
   async replaceMedia(r: TgMediaInput, q: Queryable = this.db, opts: { skip?: boolean } = {}): Promise<boolean> {
+    const p = opts.skip ? null : (r.preview ?? null);
     const { rows } = await q.query<{ id: string }>(
-      `INSERT INTO crm_tg_media (message_id, idx, file_id, file_unique_id, kind, mime_type, size, status) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO crm_tg_media (message_id, idx, file_id, file_unique_id, kind, mime_type, size, status, preview_file_id, preview_file_unique_id, preview_size, preview_w, preview_h)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        ON CONFLICT (message_id, idx) DO UPDATE SET file_id = EXCLUDED.file_id, file_unique_id = EXCLUDED.file_unique_id, kind = EXCLUDED.kind,
               mime_type = EXCLUDED.mime_type, size = EXCLUDED.size, status = EXCLUDED.status, attempts = 0, hard_attempts = 0, next_attempt_at = now(),
-              object_name = NULL, sha256 = NULL, stored_size = NULL, last_error = NULL, updated_at = now()
+              object_name = NULL, sha256 = NULL, stored_size = NULL, last_error = NULL, updated_at = now(),
+              preview_file_id = EXCLUDED.preview_file_id, preview_file_unique_id = EXCLUDED.preview_file_unique_id, preview_size = EXCLUDED.preview_size,
+              preview_w = EXCLUDED.preview_w, preview_h = EXCLUDED.preview_h
         WHERE crm_tg_media.file_unique_id IS DISTINCT FROM EXCLUDED.file_unique_id
        RETURNING id::text AS id`,
-      [r.message_id, r.idx, r.file_id, r.file_unique_id, r.kind, r.mime_type ?? null, r.size ?? null, opts.skip ? "skipped" : "pending"],
+      [r.message_id, r.idx, r.file_id, r.file_unique_id, r.kind, r.mime_type ?? null, r.size ?? null, opts.skip ? "skipped" : "pending", p?.file_id ?? null, p?.file_unique_id ?? null, p?.size ?? null, p?.w ?? null, p?.h ?? null],
     );
+    if (rows.length) await new MessagePreviewRepository(this.db).remove(r.message_id, r.idx, q);
     return rows.length > 0;
   }
 
   /** Claim due pending rows under a lease (SKIP LOCKED), oldest first; each claim counts as an attempt. */
   async claimMedia(limit = 5, leaseSeconds = 300): Promise<TgMediaRow[]> {
-    const { rows } = await this.db.query<Omit<TgMediaRow, "size" | "created_at"> & { size: string | null; created_at: Date | string }>(
+    type Raw = Omit<TgMediaRow, "size" | "created_at" | "preview"> & {
+      size: string | null;
+      created_at: Date | string;
+      preview_file_id: string | null;
+      preview_file_unique_id: string | null;
+      preview_size: string | null;
+      preview_w: number | null;
+      preview_h: number | null;
+    };
+    const { rows } = await this.db.query<Raw>(
       `UPDATE crm_tg_media SET attempts = attempts + 1, next_attempt_at = now() + make_interval(secs => $2), updated_at = now()
         WHERE id IN (SELECT id FROM crm_tg_media WHERE status = 'pending' AND next_attempt_at <= now() ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
-        RETURNING id::text AS id, message_id, idx, file_id, file_unique_id, kind, mime_type, size::text AS size, attempts, created_at`,
+        RETURNING id::text AS id, message_id, idx, file_id, file_unique_id, kind, mime_type, size::text AS size, attempts, created_at,
+                  (SELECT m.direction FROM crm_messages m WHERE m.message_id = crm_tg_media.message_id) AS direction,
+                  preview_file_id, preview_file_unique_id, preview_size::text AS preview_size, preview_w, preview_h`,
       [limit, leaseSeconds],
     );
     return rows
-      .map((r) => ({ ...r, size: r.size === null ? null : Number(r.size), created_at: iso(r.created_at)! }))
+      .map(({ preview_file_id, preview_file_unique_id, preview_size, preview_w, preview_h, ...r }) => ({
+        ...r,
+        size: r.size === null ? null : Number(r.size),
+        created_at: iso(r.created_at)!,
+        preview:
+          preview_file_id && preview_file_unique_id && preview_w && preview_h
+            ? { file_id: preview_file_id, file_unique_id: preview_file_unique_id, size: preview_size === null ? null : Number(preview_size), w: preview_w, h: preview_h }
+            : null,
+      }))
       .sort((a, b) => Number(a.id) - Number(b.id));
   }
 

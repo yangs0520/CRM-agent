@@ -650,6 +650,19 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
 body:not(.role-approver) button[data-act="send-now"] { display: none; }
 body.role-staff [data-act="send-cancel"], body.role-viewer [data-act="send-cancel"] { display: none; }
 .send-cancel { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* 첨부 (kit 0.12.11 ②): a bubble's attachments under its text - chips, and a customer image's tile ([사진 보기] → the picture);
+   viewers see no customer image (the VM refuses them too) */
+.att-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; white-space: normal; min-width: 0; }
+.bubble > .att-strip:first-child { margin-top: 0; }
+.att-chip { display: inline-block; max-width: 100%; padding: 3px 9px; border: 1px solid var(--line-strong); border-radius: 999px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.att-chip[data-att-state="failed"] { color: var(--danger); border-color: var(--danger); }
+.att-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: 100%; }
+.att-meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.att-meta.fail { color: var(--danger); }
+.att-pic { padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); cursor: zoom-in; overflow: hidden; display: block; max-width: 100%; }
+.att-pic img { display: block; max-width: min(260px, 100%); max-height: 260px; width: auto; height: auto; -webkit-user-drag: none; -webkit-touch-callout: none; user-select: none; }
+#dlg img.att-big { display: block; max-width: 100%; max-height: 75vh; margin: 0 auto; border-radius: 8px; -webkit-user-drag: none; -webkit-touch-callout: none; user-select: none; }
+body.role-viewer [data-act="media-preview"] { display: none; }
 </style>
 </head>
 <body>
@@ -708,6 +721,7 @@ body.role-staff [data-act="send-cancel"], body.role-viewer [data-act="send-cance
   var WEB = !(window.google && window.google.script && window.google.script.run);
   var WEB_ROUTE = { me: 'me', getState: 'state', submitRequest: 'requests', requestResult: 'result', getTest: 'test', getThumbs: 'thumbs', getThumbPack: 'thumb-pack',
     getPreview: 'preview' };
+  WEB_ROUTE.getMediaPreview = 'media-preview';   // kit 0.12.11 ②: a customer image's screen copy (Code.gs getMediaPreview)
   var WEB_ME = { email: '', role: '', role_name: '' };
   var ROLE_NAME = { approver: '승인자', staff: '직원', viewer: '보기 전용' };
   var VIEWER_TEXT = '보기 전용 계정입니다 — 요청을 보낼 수 없습니다';
@@ -1548,6 +1562,7 @@ body.role-staff [data-act="send-cancel"], body.role-viewer [data-act="send-cance
     var body = fn === 'getState' ? { have: args[0] || {} } : fn === 'submitRequest' ? { req: args[0] || {} }
       : fn === 'getThumbs' ? { job: args[0] } : fn === 'getThumbPack' ? { job: args[0], vis: args[1], k: args[2] } : fn === 'me' ? {}
       : fn === 'getPreview' ? { web_draft_id: args[0] } : { id: args[0] };
+    if (fn === 'getMediaPreview') body = { message_id: args[0], idx: args[1] };
     if (fn === 'submitRequest' && WEB_ME.role === 'viewer') return Promise.reject(new Error(VIEWER_TEXT));
     function once(force) {
       return Promise.resolve(window.G9_WEB_AUTH.token(force)).then(function (tok) {
@@ -1859,7 +1874,7 @@ body.role-staff [data-act="send-cancel"], body.role-viewer [data-act="send-cance
     var t = arr(model().thread[id]), x = t[t.length - 1];
     if (!x) { var p = arr(model().pending[id])[0]; return p ? '승인 대기: ' + str(p.body).split('\n')[0] : '메시지 없음 (최근 14일)'; }
     var who = x.direction === 'out' || crmEcho(x) ? 'CRM: ' : x.direction === 'echo' ? (chanKey(x.channel) === 'telegram' ? echoName(x) + ': ' : '나(휴대폰): ') : autoReply(x) ? AUTO_MARK + ': ' : '';
-    return who + (str(x.text_redacted).split('\n')[0] || '(' + (KIND_NAME[x.kind] || str(x.kind) || '내용 없음') + ')');
+    return who + msgLine(x, true);
   }
   function contactRow(id, pressed, pick) {
     var c = model().cust[id], n = openCount(id), d = currentDeal(id), w = windowOf(c), t = model().last[id];
@@ -1920,7 +1935,7 @@ body.role-staff [data-act="send-cancel"], body.role-viewer [data-act="send-cance
   function msgBubble(x, chan) {
     var id = str(x.message_id), dir = x.direction, origin = ORIGIN[x.source];
     var text = str(x.text_redacted), ch = chan ? chanChip(x.channel) : null;
-    var bubble = h('div', { class: 'bubble' }, text ? [text] : [h('span', { class: 'kind', text: '(' + (KIND_NAME[x.kind] || str(x.kind) || '내용 없음') + ')' })]);
+    var bubble = msgBody(x, text);
     if (dir !== 'in') {
       var phone = dir === 'echo' && !crmEcho(x);
       return h('div', { class: 'msgrow out ' + (phone ? 'phone' : 'crm') + (x.deleted ? ' deleted' : ''), 'data-message': id }, [bubble,
@@ -1938,6 +1953,125 @@ body.role-staff [data-act="send-cancel"], body.role-viewer [data-act="send-cance
     var s = suggestFor(x);
     if (s) out.push(assistCard(x, s));
     return out;
+  }
+  /*
+   * 첨부 (kit 0.12.11 ②, owner 2026-10-26 "고객이 송부한 사진 이미지 또는 문자 이미지 CRM 대화창 확인 불가" → 눌러서 보기 · 14일): a
+   * bubble shows its text (a caption) AND its attachments (messages.json media - the VM's cloud/message-media.ts). A
+   * customer's image with a screen copy (preview) is a tile with [사진 보기]: the copy is read only on that press
+   * (getMediaPreview, 3 at a time), checked - the VM's shape for this message and index, the type's first base64
+   * characters, the size - and drawn only as a data: URL; pressing the picture opens it larger. Approvers and staff only:
+   * the viewer role on the dedicated address gets the chip (the VM refuses it too). Anything else is a chip: kind · name
+   * · size · where the file is. Pictures read stay for the session (the newest 40), so a refresh keeps them on screen.
+   */
+  var MEDIA_KIND = { image: '사진', video: '영상', gif: 'GIF', audio: '음성', document: '문서', sticker: '스티커' };
+  var MEDIA_STATE = { stored: '저장됨', pending: '받는 중', too_large: '20MB 넘음(Telegram 에서 보기)', failed: '실패', skipped: '받지 않음' };
+  var MEDIA_ECHO = '기록만(회사 계정이 보낸 첨부)';
+  var PREVIEW_INFLIGHT_MAX = 3;
+  var PREVIEW_CACHE_MAX = 40;
+  var PREVIEW_ID_RE = /^M-[0-9a-f]{16}$/;   // Code.gs PREVIEW_MESSAGE_ID_RE
+  var PREVIEW_GONE = '사진 사본이 없습니다 — 14일이 지났거나 아직 만들지 못했습니다 (원본은 Telegram 에서)';
+  var PREVIEW_BAD = '사진을 읽지 못했습니다 — VM 사본의 형식이 아닙니다';
+  var PREVIEW_NOTE = '화면 사본(14일 보관) — 내려받거나 다른 곳에 올리지 마세요. 원본은 Telegram 에서';
+  var PV = { cache: {}, order: [], queue: [], busy: 0, meta: {} };
+  /* a message as one line: its text, or '(사진)' without one - an attachment's caption after its kind ('사진 · …') */
+  function msgLine(x, first) {
+    var t = str(x.text_redacted), k = KIND_NAME[x.kind] || str(x.kind) || '내용 없음';
+    if (first) t = t.split('\n')[0];
+    return !t ? '(' + k + ')' : x.kind && x.kind !== 'text' ? k + ' · ' + t : t;
+  }
+  function msgMedia(x) {
+    return arr(x && x.media).filter(function (m) { return m && typeof m === 'object' && num(m.idx) !== null && Math.floor(m.idx) === m.idx && m.idx >= 0 && m.idx <= 9; });
+  }
+  function msgBody(x, text) {
+    var id = str(x.message_id), media = msgMedia(x);
+    media.forEach(function (m) { PV.meta[id + ':' + m.idx] = { x: x, m: m }; });
+    var kids = text ? [text] : media.length ? [] : [h('span', { class: 'kind', text: '(' + (KIND_NAME[x.kind] || str(x.kind) || '내용 없음') + ')' })];
+    if (media.length) kids.push(h('div', { class: 'att-strip', 'data-attachments': '' }, media.map(function (m) { return mediaItem(x, m); })));
+    return h('div', { class: 'bubble' }, kids);
+  }
+  function fileSize(n) { return n < 1024 ? n + ' B' : n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
+  function mediaText(x, m) {
+    var k = str(m.kind), s = str(m.state), size = num(m.size);
+    return [own(MEDIA_KIND, k) ? MEDIA_KIND[k] : KIND_NAME[k] || k || '첨부', str(m.filename_redacted), size !== null && size >= 0 ? fileSize(size) : '',
+      s === 'skipped' && x.direction !== 'in' ? MEDIA_ECHO : own(MEDIA_STATE, s) ? MEDIA_STATE[s] : ''].filter(Boolean).join(' · ');
+  }
+  function mediaItem(x, m) {
+    var id = str(x.message_id);
+    if (m.preview !== true || x.direction !== 'in' || !PREVIEW_ID_RE.test(id) || (WEB && WEB_ME.role === 'viewer')) {
+      return h('span', { class: 'att-chip', 'data-att': String(m.idx), 'data-att-state': str(m.state) || null, text: mediaText(x, m) });
+    }
+    var tile = h('div', { class: 'att-tile', 'data-att': String(m.idx), 'data-att-key': id + ':' + m.idx });
+    tilePaint(tile, x, m);
+    return tile;
+  }
+  function tilePaint(tile, x, m) {
+    var id = str(x.message_id), key = id + ':' + m.idx, c = PV.cache[key];
+    clear(tile);
+    if (c && c.status === 'ok') {
+      var img = h('img', { alt: '고객이 보낸 사진', draggable: 'false', decoding: 'async' });
+      img.src = 'data:' + c.mime + ';base64,' + c.data;
+      tile.appendChild(h('button', { type: 'button', class: 'att-pic', 'data-act': 'media-open', 'aria-label': '사진 크게 보기', onclick: function () { previewDialog(key); } }, [img]));
+    } else {
+      var loading = !!c && c.status === 'loading';
+      tile.appendChild(h('button', { type: 'button', class: 'btn small', 'data-act': 'media-preview', disabled: loading, onclick: function () { previewLoad(id, m.idx); } },
+        [icon('image'), loading ? '불러오는 중' : c && c.status === 'fail' ? '다시 보기' : '사진 보기']));
+    }
+    tile.appendChild(h('span', { class: 'att-meta' + (c && c.status === 'fail' ? ' fail' : ''), text: c && c.status === 'fail' ? c.error : mediaText(x, m) }));
+  }
+  function previewLoad(id, idx) {
+    var key = id + ':' + idx, c = PV.cache[key];
+    if (c && (c.status === 'loading' || c.status === 'ok')) return;
+    PV.cache[key] = { status: 'loading' };
+    PV.queue.push({ id: id, idx: idx });
+    previewRepaint(key);
+    previewPump();
+  }
+  /* at most PREVIEW_INFLIGHT_MAX copies are read at once - the rest wait their turn */
+  function previewPump() {
+    while (PV.busy < PREVIEW_INFLIGHT_MAX && PV.queue.length) previewFetch(PV.queue.shift());
+  }
+  function previewFetch(q) {
+    var key = q.id + ':' + q.idx;
+    PV.busy += 1;
+    function done(entry) {
+      PV.busy -= 1;
+      previewKeep(key, entry);
+      previewRepaint(key);
+      previewPump();
+    }
+    call('getMediaPreview', q.id, q.idx).then(function (text) {
+      if (text == null) { done({ status: 'fail', error: PREVIEW_GONE }); return; }
+      var d = previewParse(text, q.id, q.idx);
+      done(d ? { status: 'ok', mime: d.mime, data: d.data, w: d.w, h: d.h } : { status: 'fail', error: PREVIEW_BAD });
+    }, function (e) { done({ status: 'fail', error: '사진을 불러오지 못했습니다 — ' + errText(e) }); });
+  }
+  /* a copy as the VM writes it ({v, message_id, idx, mime, w, h, data}) for this message and index - anything else is not drawn */
+  function previewParse(text, id, idx) {
+    var o;
+    try { o = JSON.parse(String(text)); } catch (e) { return null; }
+    if (!o || typeof o !== 'object' || o.v !== 1 || o.message_id !== id || o.idx !== idx || !imageData(o.data, o.mime)) return null;
+    var w = num(o.w), hh = num(o.h);
+    return { mime: o.mime, data: o.data, w: w !== null && w > 0 ? Math.round(w) : null, h: hh !== null && hh > 0 ? Math.round(hh) : null };
+  }
+  function previewKeep(key, entry) {
+    PV.cache[key] = entry;
+    if (entry.status !== 'ok') return;
+    PV.order = PV.order.filter(function (k) { return k !== key; }).concat([key]);
+    while (PV.order.length > PREVIEW_CACHE_MAX) delete PV.cache[PV.order.shift()];
+  }
+  /* every tile of that attachment on screen (a refresh may have drawn the thread again meanwhile) */
+  function previewRepaint(key) {
+    var at = PV.meta[key];
+    if (!at) return;
+    Array.prototype.forEach.call(document.querySelectorAll('.att-tile[data-att-key]'), function (t) { if (t.getAttribute('data-att-key') === key) tilePaint(t, at.x, at.m); });
+  }
+  function previewDialog(key) {
+    var c = PV.cache[key];
+    if (!c || c.status !== 'ok') return;
+    var img = h('img', { class: 'att-big', alt: '고객이 보낸 사진', draggable: 'false', decoding: 'async' });
+    img.src = 'data:' + c.mime + ';base64,' + c.data;
+    openDialog('고객이 보낸 사진', [img, h('p', { class: 'muted', text: PREVIEW_NOTE + (c.w && c.h ? ' · ' + c.w + '×' + c.h : '') })],
+      [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '닫기' })], 'media-preview');
   }
   /*
    * 메시지 단계 (kit 0.12.6): the deal stage of a message (messages.json stage) - staff's (MESSAGE_STAGE) or Claude's reading
@@ -3676,7 +3810,7 @@ body.role-staff [data-act="send-cancel"], body.role-viewer [data-act="send-cance
     if (it.t === 'msg') {
       title = x.direction === 'in' ? '고객 메시지' : x.direction !== 'echo' || crmEcho(x) ? 'CRM 발송'
         : chanKey(x.channel) === 'telegram' ? (own(TG_LOG_TITLE, str(x.sender)) ? TG_LOG_TITLE[str(x.sender)] : TG_LOG_TITLE.staff) : '담당자 답장 (휴대폰 앱)';
-      text = str(x.text_redacted) || '(' + (KIND_NAME[x.kind] || str(x.kind)) + ')';
+      text = msgLine(x, false);
       if (x.direction === 'in') chips = arr(x.labels).map(labelChip).concat([stateChip(x.state)]);
       chips = (inqNoOf(x) ? [inqNoChip(x)] : []).concat(chips, changeMarks(x));
     } else if (it.t === 'inq') {
@@ -5282,7 +5416,13 @@ body.role-staff [data-act="send-cancel"], body.role-viewer [data-act="send-cance
     return out.join(' · ');
   }
   /* a photo's data: base64 of a JPEG (FF D8 FF …), within the size the VM allows */
-  function jpegData(s) { return typeof s === 'string' && s.length <= THUMB_DATA_MAX && s.length % 4 === 0 && s.slice(0, 4) === '/9j/' && THUMB_B64_RE.test(s); }
+  function jpegData(s) { return imageData(s, 'image/jpeg'); }
+  /* kit 0.12.11: base64 of that image type by its first bytes - JPEG FF D8 FF (/9j/), PNG 89 50 4E 47 0D 0A 1A 0A (iVBORw0KGgo), WebP RIFF (UklGR) */
+  var IMAGE_MAGIC = { 'image/jpeg': '/9j/', 'image/png': 'iVBORw0KGgo', 'image/webp': 'UklGR' };
+  function imageData(s, mime) {
+    var m = typeof mime === 'string' && own(IMAGE_MAGIC, mime) ? IMAGE_MAGIC[mime] : '';
+    return !!m && typeof s === 'string' && s.length <= THUMB_DATA_MAX && s.length % 4 === 0 && s.slice(0, m.length) === m && THUMB_B64_RE.test(s);
+  }
   /* the pack's photos into their tiles - only as data:image/jpeg built from checked base64; a photo the pack lacks: '다시' (false) */
   function packApply(b, k, pack) {
     var got = {};

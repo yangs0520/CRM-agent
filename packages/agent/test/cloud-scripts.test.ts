@@ -4541,6 +4541,7 @@ case "$a" in
   "logging sinks describe"*) cat "$S/sink.json"; exit 0 ;;
   "storage buckets get-iam-policy"*) echo '{"bindings":[],"etag":"BwX"}'; exit 0 ;;
   "projects get-iam-policy"*) echo '{"bindings":[]}'; exit 0 ;;
+  "storage buckets update "*) for x in "$@"; do case "$x" in --lifecycle-file=*) cp "\${x#--lifecycle-file=}" "$S/lifecycle.json" ;; esac; done; exit 0 ;;
   *) exit 0 ;;
 esac
 `,
@@ -4630,6 +4631,24 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       expect(lines.filter((l) => l.startsWith("Telegram 웹훅:"))).toHaveLength(1);
       expect(lines[at + 8]).toMatch(/^다음: /u);
       expect(c.find("run", "deploy")).toHaveLength(1);
+    } finally {
+      c.cleanup();
+    }
+  });
+
+  it("kit 0.12.11 ②: the bucket's lifecycle deletes the screen copies of customers' images (previews/) at 14 days beside requests/ at 30 - the originals (media/telegram/) and state/ have no rule", () => {
+    const c = fakeCloud({ vm: true, relay: true, meta: { "g9-crm-webhook-mode": "cloudrun" }, exclusion: true });
+    try {
+      const r = c.run();
+      expect(r.code, r.stdout).toBe(0);
+      const update = c.find("storage", "buckets", "update")[0]!;
+      expect(update).toEqual(expect.arrayContaining([expect.stringMatching(/^--lifecycle-file=/u), "--soft-delete-duration=0"]));
+      expect(JSON.parse(readFileSync(join(c.stateDir, "lifecycle.json"), "utf8"))).toEqual({
+        rule: [
+          { action: { type: "Delete" }, condition: { age: 30, matchesPrefix: ["requests/"] } },
+          { action: { type: "Delete" }, condition: { age: 14, matchesPrefix: ["previews/"] } },
+        ],
+      });
     } finally {
       c.cleanup();
     }

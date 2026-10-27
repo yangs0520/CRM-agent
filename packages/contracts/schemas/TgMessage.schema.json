@@ -280,6 +280,40 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "thumbnail": {
+          "type": "object",
+          "properties": {
+            "file_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "file_unique_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "file_size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "file_id",
+            "file_unique_id",
+            "width",
+            "height"
+          ]
         }
       },
       "required": [
@@ -313,6 +347,40 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "thumbnail": {
+          "type": "object",
+          "properties": {
+            "file_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "file_unique_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "file_size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "file_id",
+            "file_unique_id",
+            "width",
+            "height"
+          ]
         }
       },
       "required": [
@@ -346,6 +414,40 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "thumbnail": {
+          "type": "object",
+          "properties": {
+            "file_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "file_unique_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "file_size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "file_id",
+            "file_unique_id",
+            "width",
+            "height"
+          ]
         }
       },
       "required": [
@@ -379,6 +481,40 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "thumbnail": {
+          "type": "object",
+          "properties": {
+            "file_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "file_unique_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "file_size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "file_id",
+            "file_unique_id",
+            "width",
+            "height"
+          ]
         }
       },
       "required": [
@@ -412,6 +548,40 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "thumbnail": {
+          "type": "object",
+          "properties": {
+            "file_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "file_unique_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "file_size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "file_id",
+            "file_unique_id",
+            "width",
+            "height"
+          ]
         }
       },
       "required": [
@@ -445,6 +615,40 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "thumbnail": {
+          "type": "object",
+          "properties": {
+            "file_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "file_unique_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "file_size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "file_id",
+            "file_unique_id",
+            "width",
+            "height"
+          ]
         }
       },
       "required": [
@@ -478,6 +682,40 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "thumbnail": {
+          "type": "object",
+          "properties": {
+            "file_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "file_unique_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "file_size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "file_id",
+            "file_unique_id",
+            "width",
+            "height"
+          ]
         }
       },
       "required": [

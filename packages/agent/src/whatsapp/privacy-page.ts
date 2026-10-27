@@ -7,7 +7,8 @@
  * Telegram data (what is received, why, where it is kept, who else processes it, how long, the person's rights) - for
  * Telegram: the Business-mode chats of the company account, edits and deletions kept with a mark (an edited message
  * with its earlier versions, the newest 10 - storage/telegram.ts TG_EDITS_KEPT - a replaced attachment's earlier file
- * included), attachments up to 20 MB stored in the Seoul bucket, the raw webhook updates deleted after 30 days, /stop;
+ * included), attachments up to 20 MB stored in the Seoul bucket (kit 0.12.11: a photo's smaller screen copy too, deleted
+ * after 14 days - messages/previews.ts), the raw webhook updates deleted after 30 days, /stop;
  * since kit 0.10.0 also the company account's contact list (read to match contacts to buyers, only the matched entries
  * kept: name, phone number, username, Telegram id) and messages sent from the company account only after staff
  * approved them (never automatically); and what the AI service gets (the inquiry parser's copy and the Claude relabel's), said without over-claiming: the
@@ -95,7 +96,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <ul>
 <li>Telegram 사용자 ID · @사용자 이름 · 프로필 이름 · 언어 설정</li>
 <li>회사 Telegram 계정과의 1:1 대화 — 고객 메시지와 직원 답장, 수정 · 삭제 표시. 고친 메시지는 고치기 전 내용(최근 10개까지, 바꾼 첨부 파일 포함)도 함께 보관하고, 삭제된 메시지도 삭제 표시와 함께 보관합니다</li>
-<li>첨부 파일(20MB 이하) — Google Cloud 서울 저장소에 보관합니다</li>
+<li>첨부 파일(20MB 이하) — Google Cloud 서울 저장소에 보관합니다. 고객이 보낸 사진은 담당자가 CRM 화면에서 눌러서 볼 수 있도록 작게 줄인 화면용 사본을 함께 만들고, 이 사본은 14일 뒤 지웁니다</li>
 <li>전화번호 — 고객이 연락처를 공유할 때만</li>
 </ul>
 <p>회사 Telegram 계정의 연락처 목록도 읽습니다. 연락처를 회사의 바이어와 맞추는 데에만 쓰고, 바이어와 맞은 연락처만 보관합니다(이름 · 전화번호 · @사용자 이름 · Telegram 사용자 ID). 맞지 않은 연락처는 보관하지 않습니다.</p>
@@ -124,6 +125,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <li>WhatsApp 이 보낸 원본 알림(웹훅)은 30일 뒤 지웁니다.</li>
 <li>Telegram 웹훅 원본(Telegram 이 보낸 원본 알림)도 30일 뒤 지웁니다.</li>
 <li>대화 기록은 거래 관계가 이어지는 동안, 또는 삭제를 요청하실 때까지 보관합니다. 법령이 더 오래 보관하도록 정한 경우에는 그 기간 동안 보관합니다. Telegram 첨부 파일도 대화 기록과 같습니다.</li>
+<li>사진의 화면용 사본은 14일 뒤 지웁니다.</li>
 </ul>
 
 <h2>8. 정보 주체의 권리</h2>
@@ -155,7 +157,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <ul>
 <li>Your Telegram user ID, @username, profile name and language setting</li>
 <li>One-to-one chats with our company Telegram account — your messages and our staff's replies, with edits and deletions marked: an edited message keeps its earlier versions (up to the last 10, a replaced attachment included), and a deleted message is kept, marked as deleted</li>
-<li>Attachments up to 20 MB — kept in our Google Cloud storage in Seoul</li>
+<li>Attachments up to 20 MB — kept in our Google Cloud storage in Seoul. For photos you send, a smaller screen copy is also made so that our staff can open it on the CRM screen; that copy is deleted after 14 days</li>
 <li>Your phone number — only when you share your contact</li>
 </ul>
 <p>We also read the contact list of our company Telegram account. We use it only to match contacts to our buyers, and we keep only the contacts that match a buyer (name, phone number, @username and Telegram user ID). Contacts that do not match are not kept.</p>
@@ -184,6 +186,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <li>Raw webhook notifications from WhatsApp are deleted after 30 days.</li>
 <li>Raw webhook updates from Telegram are deleted after 30 days too.</li>
 <li>Conversation records are kept while our business relationship lasts, or until you ask us to delete them, unless the law requires us to keep them longer. Telegram attachments are kept the same way.</li>
+<li>Screen copies of photos are deleted after 14 days.</li>
 </ul>
 
 <h2>8. Your rights</h2>

@@ -1318,6 +1318,36 @@ UPDATE crm_web_drafts SET auto_link_at = now(), auto_link_reason = '키트 0.12.
  WHERE status = 'released';
 `,
   },
+  {
+    version: "028_message_previews",
+    sql: `
+-- 고객 사진 보기 (kit 0.12.11 ②, owner 2026-10-26 "고객이 송부한 사진 이미지 또는 문자 이미지 CRM 대화창 확인 불가" → "눌러서 보기 ·
+-- 14일"; messages/previews.ts): the screen copy of a customer's image in the CRM bucket (previews/<message_id>/<idx>.json,
+-- 600 KB of image at most), one row per attachment - channel-neutral. Kept 14 days: the bucket's lifecycle rule and the
+-- worker's hourly prune (rows and objects). source: what the copy was made from - another size of a photo, the stored
+-- file itself, an image document's thumbnail.
+CREATE TABLE crm_message_previews (
+  message_id  text NOT NULL REFERENCES crm_messages (message_id) ON DELETE CASCADE,
+  idx         integer NOT NULL CHECK (idx BETWEEN 0 AND 9),
+  object_name text NOT NULL CHECK (object_name ~ '^previews/M-[0-9a-f]{16}/[0-9][.]json$'),
+  mime        text NOT NULL CHECK (mime IN ('image/jpeg', 'image/png', 'image/webp')),
+  w           integer CHECK (w BETWEEN 1 AND 65535),
+  h           integer CHECK (h BETWEEN 1 AND 65535),
+  bytes       integer NOT NULL CHECK (bytes BETWEEN 1 AND 600000),
+  source      text NOT NULL CHECK (source IN ('photo', 'original', 'thumbnail')),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (message_id, idx)
+);
+CREATE INDEX crm_message_previews_created ON crm_message_previews (created_at);
+-- Telegram: the size a photo's copy is made from (the largest at most 1280 px and about 450 KB), or an image document's
+-- thumbnail - fetched like the file itself (getFile), for customers' attachments only (an echo's stay empty)
+ALTER TABLE crm_tg_media ADD COLUMN preview_file_id text;
+ALTER TABLE crm_tg_media ADD COLUMN preview_file_unique_id text;
+ALTER TABLE crm_tg_media ADD COLUMN preview_size bigint;
+ALTER TABLE crm_tg_media ADD COLUMN preview_w integer;
+ALTER TABLE crm_tg_media ADD COLUMN preview_h integer;
+`,
+  },
 ];
 
 /**

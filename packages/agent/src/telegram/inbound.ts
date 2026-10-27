@@ -57,6 +57,15 @@
  * account's own messages (echoes - staff on the app or Telegram Web, the account's automatic messages, the CRM's own
  * sends) are recorded metadata-only (status skipped, never downloaded, kit 0.12.0); customers' attachments as above.
  *
+ * Screen copies (kit 0.12.11 ②, owner 2026-10-26 "눌러서 보기 · 14일"; messages/previews.ts): right after a customer's photo
+ * or image document (JPEG, PNG, WebP) is stored, a copy of at most 600 KB goes to previews/<message_id>/<idx>.json
+ * (written once) and crm_message_previews - the stored file itself when it is small enough, else a photo's smaller size
+ * content.ts chose or a document's thumbnail, fetched the same way (getFile, download). Once: a failure is logged by
+ * its class (the file stays stored). When the loop starts, customers'
+ * images stored in the last 14 days that have no copy get one from the stored file when it is at most 600 KB (the
+ * bucket only - no Telegram call for old messages). Hourly, copies older than PREVIEW_DAYS go - objects, then rows (the
+ * bucket's own lifecycle rule deletes previews/ at 14 days too).
+ *
  * Inquiry drafts: the shared flusher (../messages/drafts.ts) on channel telegram - inquiry source telegram, outbox
  * routing key inquiry.telegram, consent channel telegram.
  *
@@ -69,8 +78,10 @@ import { GcsError, type BlobStore } from "../cloud/gcs.js";
 import { DraftFlusher, type InquiryParserLike } from "../messages/drafts.js";
 import { logMessage, messageLanguage, MessageClassifier } from "../messages/log.js";
 import { InquiryParser } from "../parser/index.js";
+import { isPreviewIdx, MESSAGE_ID_RE, PREVIEW_DAYS, PREVIEW_MAX_BYTES, PREVIEW_MIMES, previewDoc, previewMime, previewObjectName, type PreviewDoc } from "../messages/previews.js";
 import type { Db, Queryable } from "../storage/db.js";
 import { MessageRepository, type StoredMessage } from "../storage/messages.js";
+import { MessagePreviewRepository, type PreviewSource } from "../storage/previews.js";
 import { CrmRepository } from "../storage/repository.js";
 import {
   TelegramRepository,
@@ -144,6 +155,9 @@ export interface TgRunReport extends TgCounts {
   media_failed: number;
   media_too_large: number;
   media_skipped: number;
+  /** Kit 0.12.11: screen copies written this pass, and copies that failed (logged by class; the file stays stored). */
+  media_previews: number;
+  media_previews_failed: number;
   inbox_rows: number;
   /** Rows that failed this pass (deferred ones included). */
   failed_rows: number;
@@ -346,6 +360,8 @@ export class TelegramInbound {
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
   private readonly drafts: DraftFlusher;
+  /** Screen copies of attachments an edit replaced this pass, deleted before the new files are fetched (kit 0.12.11). */
+  private readonly staleCopies: string[] = [];
   private readonly o: Required<Pick<TgInboundOptions, "staleSeconds" | "futureSeconds" | "batchSize" | "leaseSeconds" | "mediaPerPass">>;
 
   constructor(
@@ -387,7 +403,7 @@ export class TelegramInbound {
     const modelVersion = await this.classifier.load();
     if (this.classifier.modelError) this.log(`tg-worker model unreadable (${this.classifier.modelError}); rules only`);
     const report: TgRunReport = {
-      ...zero(), media_stored: 0, media_failed: 0, media_too_large: 0, media_skipped: 0,
+      ...zero(), media_stored: 0, media_failed: 0, media_too_large: 0, media_skipped: 0, media_previews: 0, media_previews_failed: 0,
       inbox_rows: 0, failed_rows: 0, deferred_rows: 0, parked_rows: 0, held_deleted: 0, inquiries: 0, drafts_closed: 0, model_version: modelVersion,
     };
     // held rows of accounts decided since (also rows an older version held for a connection that was off)
@@ -424,6 +440,7 @@ export class TelegramInbound {
     const flushed = await this.drafts.flush();
     report.inquiries = flushed.inquiries;
     report.drafts_closed = flushed.closed;
+    await this.dropStaleCopies();
     await this.fetchMedia(report);
     return report;
   }
@@ -775,7 +792,10 @@ export class TelegramInbound {
     counts.edits += 1;
     // the new file is fetched like any attachment (an echo's: metadata only); the earlier copy stays in the bucket
     const file = c.files[0];
-    if (r.replaced && file) await this.tg.replaceMedia({ ...file, message_id: row.message_id }, tx, { skip: row.direction === "echo" });
+    if (r.replaced && file && (await this.tg.replaceMedia({ ...file, message_id: row.message_id }, tx, { skip: row.direction === "echo" }))) {
+      // kit 0.12.11: the earlier file's screen copy goes from the bucket before the new file is fetched (its row went with replaceMedia)
+      if (row.direction === "in" && MESSAGE_ID_RE.test(row.message_id) && isPreviewIdx(file.idx)) this.staleCopies.push(previewObjectName(row.message_id, file.idx));
+    }
     if (r.outcome !== "edited" || row.direction !== "in" || !row.customer_id) return;
     const classified = c.classify ? this.classifier.classify(c.classify) : null;
     const optOut = classified?.labels.find((h) => h.label === "other.opt_out" && h.source === "rules");
@@ -896,6 +916,7 @@ export class TelegramInbound {
       await store.putBytes(name, bytes, type, { ifGenerationMatch: 0 });
       await this.tg.finishMedia(row.id, { status: "stored", object_name: name, sha256, stored_size: bytes.length }, { fileUniqueId: row.file_unique_id });
       report.media_stored += 1;
+      await this.screenCopy(row, bytes, api, store, report);
     } catch (err) {
       // over 20 MB (counted while reading, or Telegram's "file is too big"): the file stays on Telegram
       if (err instanceof TgApiError && (err.kind === "TOO_LARGE" || (err.kind === "INPUT" && /too big/iu.test(err.message)))) {
@@ -911,6 +932,110 @@ export class TelegramInbound {
       this.log(`tg-worker media=${row.id} failed attempt=${row.attempts} error=${tag}${transient ? " temporary" : ""}${failed ? " gave up" : ""}`);
     }
   }
+
+  // ------------------------------------------------------------------ screen copies (kit 0.12.11 ②)
+
+  /** The copies of replaced attachments (a failure leaves the object to the bucket's 14-day rule; a new copy replaces it anyway). */
+  private async dropStaleCopies(): Promise<void> {
+    const names = this.staleCopies.splice(0);
+    if (!this.store?.delete) return;
+    for (const name of names) {
+      try {
+        await this.store.delete(name);
+      } catch (err) {
+        this.log(`tg-worker preview delete failed error=${tgErrorTag(err)}`);
+      }
+    }
+  }
+
+  /**
+   * A customer's image's screen copy, right after its file is stored (`original`, its bytes): the stored file itself when
+   * it is a JPEG, PNG or WebP of at most PREVIEW_MAX_BYTES, else a photo's smaller size content.ts chose or an image
+   * document's thumbnail, fetched like the file (getFile, download capped at PREVIEW_MAX_BYTES), once; a failure is
+   * counted and logged by its class only. Never for the company's own attachments (an echo's rows are never fetched, and
+   * none is copied here either).
+   */
+  private async screenCopy(row: TgMediaRow, original: Uint8Array, api: TgBotApiLike, store: BlobStore, report: TgRunReport): Promise<void> {
+    if (row.direction !== "in" || !(row.kind === "image" || (row.kind === "document" && PREVIEW_MIMES.includes(row.mime_type ?? "")))) return;
+    try {
+      const p = row.preview;
+      const px = p ? { w: p.w, h: p.h } : null;
+      let pick: { bytes: Uint8Array; source: PreviewSource; px: { w: number; h: number } | null } | null = null;
+      // the photo's own size is Telegram's (the copy's size when the chosen size is the file itself); else the header's
+      if (previewMime(original) && original.length <= PREVIEW_MAX_BYTES) pick = { bytes: original, source: "original", px: row.kind === "image" && p?.file_unique_id === row.file_unique_id ? px : null };
+      else if (p && p.file_unique_id !== row.file_unique_id) pick = await this.smallFile(api, p.file_id, row.kind === "image" ? "photo" : "thumbnail", px);
+      const doc = pick ? previewDoc(row.message_id, row.idx, pick.bytes, pick.px) : null;
+      // too large and no smaller size, or not an image after all: the bubble keeps its chip
+      if (!pick || !doc) return;
+      await writePreview(store, doc);
+      await new MessagePreviewRepository(this.db).record({ message_id: doc.message_id, idx: doc.idx, object_name: previewObjectName(doc.message_id, doc.idx), mime: doc.mime, w: doc.w, h: doc.h, bytes: pick.bytes.length, source: pick.source });
+      report.media_previews += 1;
+    } catch (err) {
+      report.media_previews_failed += 1;
+      this.log(`tg-worker media=${row.id} preview failed error=${tgErrorTag(err)}`);
+    }
+  }
+
+  /** A photo size or thumbnail for a screen copy (getFile, download ≤ PREVIEW_MAX_BYTES); null when it is larger. */
+  private async smallFile(api: TgBotApiLike, fileId: string, source: PreviewSource, px: { w: number; h: number } | null): Promise<{ bytes: Uint8Array; source: PreviewSource; px: { w: number; h: number } | null } | null> {
+    const info = await api.getFile(fileId);
+    if ((info.file_size !== undefined && info.file_size > PREVIEW_MAX_BYTES) || !info.file_path) return null;
+    try {
+      return { bytes: await api.downloadFile(info.file_path, PREVIEW_MAX_BYTES), source, px };
+    } catch (err) {
+      if (err instanceof TgApiError && err.kind === "TOO_LARGE") return null;
+      throw err;
+    }
+  }
+
+  /**
+   * When the loop starts: customers' images stored in the last PREVIEW_DAYS without a screen copy, whose stored file is
+   * a JPEG, PNG or WebP of at most PREVIEW_MAX_BYTES, get one from the bucket's copy (no Telegram call for old messages;
+   * a larger file stays without one). At most `limit`; returns how many were written.
+   */
+  async backfillPreviews(limit = 200): Promise<number> {
+    const store = this.store;
+    if (!this.media || !store?.getBytes) return 0;
+    const { rows } = await this.db.query<{ id: string; message_id: string; idx: number; kind: string; object_name: string; preview_w: number | null; preview_h: number | null; preview_unique: string | null; file_unique_id: string }>(
+      `SELECT x.id::text AS id, x.message_id, x.idx, x.kind, x.object_name, x.preview_w, x.preview_h, x.preview_file_unique_id AS preview_unique, x.file_unique_id
+         FROM crm_tg_media x JOIN crm_messages m ON m.message_id = x.message_id
+        WHERE x.status = 'stored' AND x.object_name IS NOT NULL AND x.stored_size <= $1 AND m.direction = 'in'
+          AND (x.kind = 'image' OR (x.kind = 'document' AND x.mime_type = ANY($2::text[])))
+          AND m.sent_at >= now() - make_interval(days => $3)
+          AND NOT EXISTS (SELECT 1 FROM crm_message_previews p WHERE p.message_id = x.message_id AND p.idx = x.idx)
+        ORDER BY x.id DESC LIMIT $4`,
+      [PREVIEW_MAX_BYTES, [...PREVIEW_MIMES], PREVIEW_DAYS, limit],
+    );
+    let written = 0;
+    for (const r of rows) {
+      try {
+        const bytes = await store.getBytes(r.object_name);
+        const px = r.kind === "image" && r.preview_unique === r.file_unique_id && r.preview_w && r.preview_h ? { w: r.preview_w, h: r.preview_h } : null;
+        const doc = bytes ? previewDoc(r.message_id, r.idx, bytes, px) : null;
+        if (!bytes || !doc) continue;
+        await writePreview(store, doc);
+        await new MessagePreviewRepository(this.db).record({ message_id: doc.message_id, idx: doc.idx, object_name: previewObjectName(doc.message_id, doc.idx), mime: doc.mime, w: doc.w, h: doc.h, bytes: bytes.length, source: "original" });
+        written += 1;
+      } catch (err) {
+        this.log(`tg-worker media=${r.id} preview failed error=${tgErrorTag(err)}`);
+      }
+    }
+    if (written) this.log(`tg-worker previews=${written} (earlier images, from the bucket)`);
+    return written;
+  }
+}
+
+/**
+ * Write a screen copy once (ifGenerationMatch 0). One already there is an earlier copy of this attachment - a file an
+ * edit replaced (its row is gone, replaceMedia) or a write whose row a crash lost: deleted, then written again once.
+ */
+async function writePreview(store: BlobStore, doc: PreviewDoc): Promise<void> {
+  const name = previewObjectName(doc.message_id, doc.idx);
+  const body = Buffer.from(JSON.stringify(doc), "utf8");
+  if (await store.putBytes(name, body, "application/json", { ifGenerationMatch: 0 })) return;
+  if (!store.delete) throw new TgWorkerError("PreviewExists", "an earlier screen copy is in the way");
+  await store.delete(name);
+  if (!(await store.putBytes(name, body, "application/json", { ifGenerationMatch: 0 }))) throw new TgWorkerError("PreviewExists", "an earlier screen copy is in the way");
 }
 
 // ------------------------------------------------------------------ the loop
@@ -922,20 +1047,39 @@ export interface TgHousekeeping {
   dedupe_released: number;
   /** Marks of deletes whose message never came (TG_DELETE_MARK_DAYS). */
   expired_delete_marks: number;
+  /** Kit 0.12.11: screen copies past PREVIEW_DAYS deleted (object and row). */
+  expired_previews: number;
 }
 
 /**
  * Hourly: processed bodies past the retention, parked ones too, held ones past TG_HELD_DAYS (an account nobody allowed
- * in time, or a connection the Bot API never knew), update ids 48 h after, delete marks past TG_DELETE_MARK_DAYS.
+ * in time, or a connection the Bot API never knew), update ids 48 h after, delete marks past TG_DELETE_MARK_DAYS, and
+ * (kit 0.12.11) screen copies past PREVIEW_DAYS - the object first (already gone is fine), then its row; one whose
+ * object cannot be deleted now stays for the next hour (without the bucket - TG_MEDIA off - only the rows go: the
+ * bucket's lifecycle rule deletes previews/ at 14 days).
  */
-export async function tgHousekeeping(tg: TelegramRepository, opts: { retentionDays: number; heldDays: number }): Promise<TgHousekeeping> {
+export async function tgHousekeeping(tg: TelegramRepository, opts: { retentionDays: number; heldDays: number; store?: BlobStore | null }): Promise<TgHousekeeping> {
   return {
     purged: await tg.purgeTgInbox(opts.retentionDays),
     expired_parked: await tg.expireParkedTgInbox(opts.retentionDays),
     expired_held: await tg.expireHeld(opts.heldDays),
     dedupe_released: await tg.releaseDedupeKeys(48),
     expired_delete_marks: await tg.expireDeleteMarks(TG_DELETE_MARK_DAYS),
+    expired_previews: await expirePreviews(new MessagePreviewRepository(tg.db), opts.store ?? null),
   };
+}
+
+async function expirePreviews(previews: MessagePreviewRepository, store: BlobStore | null): Promise<number> {
+  let n = 0;
+  for (const r of await previews.expired(PREVIEW_DAYS)) {
+    try {
+      if (store?.delete) await store.delete(r.object_name);
+    } catch {
+      continue;
+    }
+    if (await previews.drop(r.message_id, r.idx, r.object_name, PREVIEW_DAYS)) n += 1;
+  }
+  return n;
 }
 
 export interface TgWorkerLoopOptions {
@@ -957,18 +1101,25 @@ export async function runTgWorkerLoop(inbound: TelegramInbound, opts: TgWorkerLo
   const log = opts.log ?? ((line: string) => console.log(line));
   const remote = opts.remote !== undefined ? opts.remote : opts.statusFile && inbound.api ? new TgRemoteStatus(inbound.api, { expectedUrl: opts.expectedUrl ?? null }) : null;
   let lastPurge = 0;
+  // kit 0.12.11: images received before this kit (or whose copy a stop interrupted) get their screen copy from the bucket
+  try {
+    await inbound.backfillPreviews();
+  } catch (err) {
+    log(`tg-worker previews backfill error=${tgErrorTag(err)}`);
+  }
   while (!opts.signal.aborted) {
     const r = await inbound.runOnce();
     if (r.inbox_rows || r.inquiries || r.media_stored || r.media_failed || r.media_too_large) {
       log(`tg-worker pass rows=${r.inbox_rows} messages=${r.messages} echoes=${r.echoes} edits=${r.edits} deletes=${r.deletes} held=${r.held} inquiries=${r.inquiries} media=${r.media_stored} failed=${r.failed_rows}`);
     }
     if (Date.now() - lastPurge > 3600_000) {
-      const h = await tgHousekeeping(inbound.tg, opts);
+      const h = await tgHousekeeping(inbound.tg, { ...opts, store: inbound.store });
       if (h.purged) log(`tg-worker purged inbox rows=${h.purged}`);
       // parked rows are never processed; past the retention they go too, with a line for a person to follow up
       if (h.expired_parked) log(`tg-worker expired parked inbox rows=${h.expired_parked} (never processed)`);
       if (h.expired_held) log(`tg-worker expired held inbox rows=${h.expired_held} — 허용되지 않은 회사 계정의 보류 업데이트 ${h.expired_held}건 삭제(TG_HELD_DAYS)`);
       if (h.expired_delete_marks) log(`tg-worker expired delete marks=${h.expired_delete_marks} (their messages never came)`);
+      if (h.expired_previews) log(`tg-worker expired previews=${h.expired_previews} (${PREVIEW_DAYS} days)`);
       lastPurge = Date.now();
     }
     if (opts.statusFile) {

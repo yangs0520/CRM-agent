@@ -16,11 +16,17 @@
  *
  * Attachment kinds map onto the classifier's existing attachment types (messages/log.ts attachmentType: gif → video), so
  * classify.ts - bundled into the trial page - knows nothing of Telegram. This module imports no Bot API code.
+ *
+ * Screen copies (kit 0.12.11 ②, messages/previews.ts): a photo's attachment also names the size the screen copy is made
+ * from - the largest of Telegram's sizes at most 1280 px on its long side and about 450 KB (often the photo itself); an
+ * image document (JPEG, PNG, WebP) its thumbnail, used when the file itself is over 600 KB. Stickers, videos, voice and
+ * other documents get none.
  */
 import type { TgFile, TgMessage, TgMessageEntity, TgPhotoSize } from "@crm/contracts";
 import type { ClassifyInput } from "../messages/classify.js";
 import { attachmentType } from "../messages/log.js";
-import type { TgMediaMeta } from "../storage/telegram.js";
+import { PREVIEW_MIMES } from "../messages/previews.js";
+import type { TgMediaMeta, TgMediaPreviewSource } from "../storage/telegram.js";
 
 /** An attachment to fetch with getFile (crm_tg_media): its index in crm_messages.media and the ids Telegram gave it. */
 export interface TgAttachment {
@@ -32,6 +38,8 @@ export interface TgAttachment {
   mime_type: string | null;
   /** file_size as the sender's app declared it. */
   size: number | null;
+  /** Kit 0.12.11: what the screen copy is made from (another size of a photo, an image document's thumbnail); null = none. */
+  preview: TgMediaPreviewSource | null;
 }
 
 export interface TgContent {
@@ -103,12 +111,29 @@ function largestPhoto(sizes: readonly TgPhotoSize[]): TgPhotoSize | null {
   return best;
 }
 
+/** The long side and the declared size of the photo size a screen copy is made from (kit 0.12.11 - Telegram sends 90 · 320 · 800 · 1280 · 2560 px). */
+export const PREVIEW_PHOTO_EDGE = 1280;
+export const PREVIEW_PHOTO_BYTES = 450_000;
+
+/**
+ * The size a photo's screen copy is made from: the largest (by pixels, then bytes) at most PREVIEW_PHOTO_EDGE on its
+ * long side whose declared size - when Telegram gives one - is at most PREVIEW_PHOTO_BYTES; null when no size is.
+ */
+export function previewPhoto(sizes: readonly TgPhotoSize[]): TgPhotoSize | null {
+  return largestPhoto(sizes.filter((p) => Math.max(p.width, p.height) <= PREVIEW_PHOTO_EDGE && p.width > 0 && p.height > 0 && (p.file_size === undefined || p.file_size <= PREVIEW_PHOTO_BYTES)));
+}
+
+const previewSource = (p: TgPhotoSize | null | undefined): TgMediaPreviewSource | null =>
+  p && p.width > 0 && p.height > 0 ? { file_id: p.file_id, file_unique_id: p.file_unique_id, size: p.file_size ?? null, w: p.width, h: p.height } : null;
+
 interface Picked {
   type: string;
   kind: string;
   file: Pick<TgFile, "file_id" | "file_unique_id" | "file_size" | "mime_type" | "file_name">;
   voice?: boolean;
   done?: boolean;
+  /** The screen copy's source (kit 0.12.11). */
+  preview?: TgMediaPreviewSource | null;
 }
 
 /** The one attachment of a message (an album is one message per item). Animation before document, venue before location. */
@@ -117,13 +142,14 @@ function attachmentOf(m: TgMessage): Picked | null {
   if (m.photo?.length) {
     const p = largestPhoto(m.photo);
     // Telegram re-encodes every photo as JPEG (PhotoSize has no mime_type); the download step checks the bytes
-    if (p) return { type: "image", kind: "image", file: { file_id: p.file_id, file_unique_id: p.file_unique_id, file_size: p.file_size, mime_type: "image/jpeg" } };
+    if (p) return { type: "image", kind: "image", file: { file_id: p.file_id, file_unique_id: p.file_unique_id, file_size: p.file_size, mime_type: "image/jpeg" }, preview: previewSource(previewPhoto(m.photo)) };
   }
   if (m.video) return { type: "video", kind: "video", file: m.video };
   if (m.video_note) return { type: "video", kind: "video", file: m.video_note };
   if (m.voice) return { type: "audio", kind: "audio", file: m.voice, voice: true };
   if (m.audio) return { type: "audio", kind: "audio", file: m.audio };
-  if (m.document) return { type: "document", kind: "document", file: m.document };
+  // an image sent as a file (a screenshot, a scan): its thumbnail stands in when the file is too large for the screen copy
+  if (m.document) return { type: "document", kind: "document", file: m.document, preview: PREVIEW_MIMES.includes(cleanMime(m.document.mime_type) ?? "") ? previewSource(m.document.thumbnail) : null };
   if (m.sticker) return { type: "sticker", kind: "sticker", file: m.sticker, done: true };
   return null;
 }
@@ -160,7 +186,7 @@ export function tgContentOf(m: TgMessage): TgContent {
       draftable: !!caption && !command && !picked.done,
       done: !!picked.done,
       command,
-      files: [{ idx: 0, file_id: picked.file.file_id, file_unique_id: picked.file.file_unique_id, kind: picked.kind, mime_type: mime, size: picked.file.file_size ?? null }],
+      files: [{ idx: 0, file_id: picked.file.file_id, file_unique_id: picked.file.file_unique_id, kind: picked.kind, mime_type: mime, size: picked.file.file_size ?? null, preview: picked.preview ?? null }],
     };
   }
   if (m.venue) {

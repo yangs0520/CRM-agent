@@ -1086,7 +1086,7 @@ describe("tg-worker: attachments", () => {
         // the same photo sent back by the company account (an echo): recorded metadata-only since kit 0.12.0, never fetched
         msg({ message_id: 4, at: t(4), from: OWNER, extra: { photo: tgPhoto("p1", JPEG.length) } }),
       );
-      expect(await run({ api, store })).toMatchObject({ messages: 3, echoes: 1, media_stored: 3, media_failed: 0, media_too_large: 0 });
+      expect(await run({ api, store })).toMatchObject({ messages: 3, echoes: 1, media_stored: 3, media_failed: 0, media_too_large: 0, media_previews: 1 });
       const { rows } = await db.query<{ status: string; object_name: string; sha256: string; stored_size: string; created_at: Date | string }>(
         "SELECT status, object_name, sha256, stored_size::text AS stored_size, created_at FROM crm_tg_media ORDER BY id",
       );
@@ -1099,12 +1099,21 @@ describe("tg-worker: attachments", () => {
         ["stored", `media/telegram/${month}/test-uniq-voice.ogg`, sha(OGG), String(OGG.length)],
         ["skipped", null, null, null],
       ]);
-      expect([...gcs.objects.entries()].map(([name, o]) => [name, o.contentType, o.body.equals(files[Object.keys(files).find((k) => name.includes(files[k]!.unique))!]!.bytes)]).sort()).toEqual([
+      expect([...gcs.objects.entries()].filter(([name]) => name.startsWith("media/")).map(([name, o]) => [name, o.contentType, o.body.equals(files[Object.keys(files).find((k) => name.includes(files[k]!.unique))!]!.bytes)]).sort()).toEqual([
         [`media/telegram/${month}/test-uniq-doc.bin`, "application/octet-stream", true],
         [`media/telegram/${month}/test-uniq-p1.jpg`, "image/jpeg", true],
         [`media/telegram/${month}/test-uniq-voice.ogg`, "audio/ogg", true],
       ]);
       expect((await logged(1)).media).toEqual([{ kind: "image", mime_type: "image/jpeg", size: JPEG.length, file_unique_id: "test-uniq-p1", stored: true, sha256: sha(JPEG) }]);
+      // kit 0.12.11: the customer's photo has its screen copy (its largest size is at most 1280 px: the stored file itself) -
+      // the PDF, the voice note and the company's echo none
+      const photoId = (await logged(1)).message_id;
+      expect([...gcs.objects.keys()].filter((k) => k.startsWith("previews/"))).toEqual([`previews/${photoId}/0.json`]);
+      expect(gcs.json(`previews/${photoId}/0.json`)).toEqual({ v: 1, message_id: photoId, idx: 0, mime: "image/jpeg", w: 1280, h: 960, data: JPEG.toString("base64") });
+      expect(gcs.objects.get(`previews/${photoId}/0.json`)!.contentType).toMatch(/^application\/json/u);
+      expect((await db.query("SELECT message_id, idx, object_name, mime, w, h, bytes, source FROM crm_message_previews")).rows).toEqual([
+        { message_id: photoId, idx: 0, object_name: `previews/${photoId}/0.json`, mime: "image/jpeg", w: 1280, h: 960, bytes: JPEG.length, source: "original" },
+      ]);
       // getFile with the file id, the download by its path; the token only in the path, recorded apart
       expect(mock.requests.filter((r) => r.route === "getFile").map((r) => (r.json as { file_id: string }).file_id)).toEqual([
         "test-file-id-p1-not-real", "test-file-id-doc-not-real", "test-file-id-voice-not-real",
@@ -1297,7 +1306,7 @@ describe("tg-worker: attachments", () => {
       // the outage is over: stored
       await mediaDue();
       expect(await run({ api, store })).toMatchObject({ media_stored: 1, media_failed: 0 });
-      expect([...gcs.objects.keys()]).toEqual([expect.stringMatching(/^media\/telegram\/\d{4}\/\d{2}\/test-uniq-t1\.jpg$/u)]);
+      expect([...gcs.objects.keys()].filter((k) => k.startsWith("media/"))).toEqual([expect.stringMatching(/^media\/telegram\/\d{4}\/\d{2}\/test-uniq-t1\.jpg$/u)]);
 
       // however long a row has retried, the interval never overflows; 7 days old, a temporary error fails it at last
       mode = "network";
@@ -1359,7 +1368,12 @@ describe("tg-worker: attachments", () => {
       const rows = async () => (await db.query<{ idx: number; file_unique_id: string; status: string; attempts: number; object_name: string | null }>("SELECT idx, file_unique_id, status, attempts, object_name FROM crm_tg_media ORDER BY id")).rows;
       // one queue row per item: it took the new file (and was stored again); the earlier object is still in the bucket
       expect(await rows()).toEqual([{ idx: 0, file_unique_id: "test-uniq-second", status: "stored", attempts: 1, object_name: expect.stringMatching(/test-uniq-second\.bin$/u) }]);
-      expect([...gcs.objects.keys()].map((k) => k.replace(/^media\/telegram\/\d{4}\/\d{2}\//u, "")).sort()).toEqual(["test-uniq-first.jpg", "test-uniq-second.bin"]);
+      expect([...gcs.objects.keys()].filter((k) => k.startsWith("media/")).map((k) => k.replace(/^media\/telegram\/\d{4}\/\d{2}\//u, "")).sort()).toEqual(["test-uniq-first.jpg", "test-uniq-second.bin"]);
+      // kit 0.12.11: the screen copy is the new photo's (a PNG by its bytes) - the earlier copy was deleted, then this one written
+      const copy = `previews/${edited.message_id}/0.json`;
+      expect(gcs.json(copy)).toMatchObject({ v: 1, message_id: edited.message_id, idx: 0, mime: "image/png", data: PNG.toString("base64") });
+      expect(gcs.writes(copy)).toBe(2);
+      expect((await db.query("SELECT mime, source FROM crm_message_previews")).rows).toEqual([{ mime: "image/png", source: "original" }]);
       // a caption edit with the same photo: the text history only, nothing fetched again
       await ingest(editedBusinessMessage(nextId(), { message_id: 1, at: t(0), edited_at: t(20), caption: "this one, 2019", extra: { photo: tgPhoto("second", PNG.length) } }));
       expect(await run({ api, store })).toMatchObject({ edits: 1, media_stored: 0 });
@@ -1374,7 +1388,10 @@ describe("tg-worker: attachments", () => {
       const third = await logged(1);
       expect(third).toMatchObject({ type: "document", media: [{ kind: "document", file_unique_id: "test-uniq-third", filename: "spec.pdf", stored: true }] });
       expect((third.data.edits as Array<Record<string, unknown>>).at(-1)).toMatchObject({ text: "this one, 2019", media: { kind: "image", file_unique_id: "test-uniq-second", stored: true } });
-      expect(gcs.objects.size).toBe(3);
+      expect([...gcs.objects.keys()].filter((k) => k.startsWith("media/"))).toHaveLength(3);
+      // the photo replaced by a PDF: no screen copy left - neither its row nor the object
+      expect([...gcs.objects.keys()].filter((k) => k.startsWith("previews/"))).toEqual([]);
+      expect(await count("crm_message_previews")).toBe(0);
       // an older edit delivered late changes nothing and queues nothing
       await ingest(editedBusinessMessage(nextId(), { message_id: 1, at: t(0), edited_at: t(5), caption: "late", extra: { photo: tgPhoto("late", 10) } }));
       expect(await run({ api, store })).toMatchObject({ edits: 0, duplicates: 1, media_stored: 0 });
@@ -1427,8 +1444,243 @@ describe("tg-worker: attachments", () => {
       expect(await run({ api, store })).toMatchObject({ media_skipped: 1, media_stored: 0 });
       expect((await rows())[0]).toMatchObject({ status: "skipped" });
       expect(fetched).toEqual(["test-file-id-cust-not-real"]);
-      expect([...gcs.objects.keys()].map((k) => k.replace(/^media\/telegram\/\d{4}\/\d{2}\//u, ""))).toEqual(["test-uniq-cust.jpg"]);
+      expect([...gcs.objects.keys()].filter((k) => k.startsWith("media/")).map((k) => k.replace(/^media\/telegram\/\d{4}\/\d{2}\//u, ""))).toEqual(["test-uniq-cust.jpg"]);
+      // kit 0.12.11: a screen copy of the customer's photo only
+      expect([...gcs.objects.keys()].filter((k) => k.startsWith("previews/"))).toEqual([`previews/${(await logged(2)).message_id}/0.json`]);
       expect(lines.join("\n")).toContain("media skipped=1 (echo: metadata only)");
+    } finally {
+      await gcs.close();
+    }
+  });
+});
+
+describe("tg-worker: screen copies of customers' images (kit 0.12.11 ② — 눌러서 보기 · 14일)", () => {
+  /** A JPEG header with its SOF0 size, then filler up to `total` bytes. */
+  const jpegOf = (w: number, h: number, total = 200): Buffer => {
+    const head = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, h >> 8, h & 0xff, w >> 8, w & 0xff, 0x03]);
+    return Buffer.concat([head, Buffer.alloc(Math.max(0, total - head.length), 7)]);
+  };
+  const pngOf = (w: number, h: number, total = 120): Buffer => {
+    const head = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]).copy(head);
+    head.write("IHDR", 12, "ascii");
+    head.writeUInt32BE(w, 16);
+    head.writeUInt32BE(h, 20);
+    return Buffer.concat([head, Buffer.alloc(Math.max(0, total - head.length), 3)]);
+  };
+  const webpOf = (w: number, h: number): Buffer => {
+    const b = Buffer.alloc(40, 0);
+    b.write("RIFF", 0, "ascii");
+    b.writeUInt32LE(32, 4);
+    b.write("WEBPVP8X", 8, "ascii");
+    b.writeUInt32LE(10, 16);
+    b.writeUIntLE(w - 1, 24, 3);
+    b.writeUIntLE(h - 1, 27, 3);
+    return b;
+  };
+  const size = (name: string, w: number, h: number, bytes: number) => ({ file_id: `test-file-id-${name}-not-real`, file_unique_id: `test-uniq-${name}`, width: w, height: h, file_size: bytes });
+
+  it("content: a photo's copy comes from its largest size at most 1280 px and about 450 KB (often the photo itself); an image document's from its thumbnail; a PDF, a sticker or a video none; the header gives an image's size", async () => {
+    const { PREVIEW_PHOTO_EDGE, PREVIEW_PHOTO_BYTES, previewPhoto } = await import("../src/telegram/content.js");
+    const { imageSize, previewMime, previewDoc, previewObjectName } = await import("../src/messages/previews.js");
+    expect([PREVIEW_PHOTO_EDGE, PREVIEW_PHOTO_BYTES]).toEqual([1280, 450_000]);
+    const big = [size("s", 90, 68, 1_500), size("m", 320, 240, 18_000), size("l", 800, 600, 60_000), size("xl", 1280, 960, 300_000), size("orig", 2560, 1920, 1_200_000)];
+    const base = { message_id: 1, date: unix(AT), chat: { id: 1, type: "private" } };
+    const photo = tgContentOf({ ...base, photo: big });
+    expect(photo.files[0]).toMatchObject({ file_unique_id: "test-uniq-orig", preview: { file_id: "test-file-id-xl-not-real", file_unique_id: "test-uniq-xl", size: 300_000, w: 1280, h: 960 } });
+    // the 1280 size over 450 KB: the 800 one; a size without a declared size counts; a portrait photo by its long side
+    expect(previewPhoto([size("m", 320, 240, 18_000), size("l", 800, 600, 60_000), size("xl", 1280, 960, 500_000)])?.file_unique_id).toBe("test-uniq-l");
+    expect(previewPhoto([size("m", 320, 240, 18_000), { ...size("xl", 1280, 960, 0), file_size: undefined }])?.file_unique_id).toBe("test-uniq-xl");
+    expect(previewPhoto([size("p", 960, 1280, 200_000), size("q", 1440, 1920, 400_000)])?.file_unique_id).toBe("test-uniq-p");
+    expect(previewPhoto([size("q", 1440, 1920, 400_000)])).toBeNull();
+    // a photo whose largest size is the copy's: the same file (the worker copies the stored bytes)
+    expect(tgContentOf({ ...base, photo: tgPhoto("p1") }).files[0]!.preview).toMatchObject({ file_unique_id: "test-uniq-p1", w: 1280, h: 960 });
+    const thumb = size("th", 320, 240, 9_000);
+    const scan = tgContentOf({ ...base, document: { ...tgFile("scan", { mime_type: "image/png", file_name: "scan.png", file_size: 800_000 }), thumbnail: thumb } as never });
+    expect(scan.files[0]!.preview).toEqual({ file_id: "test-file-id-th-not-real", file_unique_id: "test-uniq-th", size: 9_000, w: 320, h: 240 });
+    expect(scan.media).toEqual([{ kind: "document", mime_type: "image/png", size: 800_000, file_unique_id: "test-uniq-scan", filename: "scan.png" }]);
+    for (const extra of [
+      { document: { ...tgFile("pdf", { mime_type: "application/pdf" }), thumbnail: thumb } },
+      { sticker: { ...tgFile("st", { mime_type: "image/webp" }), thumbnail: thumb } },
+      { video: { ...tgFile("vid", { mime_type: "video/mp4" }), thumbnail: thumb } },
+      { document: tgFile("shot", { mime_type: "image/jpeg" }) },
+    ]) expect(tgContentOf({ ...base, ...extra } as never).files[0]!.preview, Object.keys(extra)[0]).toBeNull();
+    // the header's size: JPEG SOF, PNG IHDR, WebP VP8X; anything else none
+    expect([imageSize(jpegOf(1280, 960)), imageSize(pngOf(640, 480)), imageSize(webpOf(300, 200)), imageSize(Buffer.from("GIF89a....")), imageSize(Buffer.from([0xff, 0xd8, 0xff]))]).toEqual([
+      { w: 1280, h: 960 }, { w: 640, h: 480 }, { w: 300, h: 200 }, null, null,
+    ]);
+    expect([previewMime(jpegOf(1, 1)), previewMime(pngOf(1, 1)), previewMime(webpOf(1, 1)), previewMime(Buffer.from("%PDF-1.7"))]).toEqual(["image/jpeg", "image/png", "image/webp", null]);
+    const id = "M-0123456789abcdef";
+    expect(previewDoc(id, 0, pngOf(64, 32))).toEqual({ v: 1, message_id: id, idx: 0, mime: "image/png", w: 64, h: 32, data: pngOf(64, 32).toString("base64") });
+    expect(previewDoc(id, 0, jpegOf(10, 10, 600_001))).toBeNull();
+    expect(previewDoc(id, 0, Buffer.from("not an image"))).toBeNull();
+    expect(previewObjectName(id, 9)).toBe(`previews/${id}/9.json`);
+    for (const [m, i] of [["M-0123", 0], ["../x", 0], [id, 10], [id, -1], [id, 1.5]] as const) expect(() => previewObjectName(m, i), `${m} ${i}`).toThrow(RangeError);
+  });
+
+  it("the worker writes each customer image's copy once with its row: a large photo's from its 1280 size (a second download), a large image document's from its thumbnail, a small one's from itself - none for a PDF, a sticker or the company's echo; a size too large or refused leaves the file stored", async () => {
+    const ORIG = jpegOf(2560, 1920, 700_000);
+    const XL = jpegOf(1280, 960, 300_000);
+    const SCAN = pngOf(2400, 3200, 800_000);
+    const THUMB = jpegOf(240, 320, 9_000);
+    const SHOT = pngOf(390, 844, 50_000);
+    const PDF = Buffer.from("%PDF-1.7\n fake");
+    const STICKER = webpOf(512, 512);
+    const files: Record<string, Buffer> = {
+      orig: ORIG, xl: XL, scan: SCAN, th: THUMB, shot: SHOT, pdf: PDF, st: STICKER, echo: ORIG, echoxl: XL,
+      huge: jpegOf(2560, 1920, 700_000), hugexl: jpegOf(1280, 960, 300_000), bad: jpegOf(2560, 1920, 700_000),
+    };
+    // the 1280 size of "huge" says it is over 600 KB at getFile; "badxl" is refused
+    const declared: Record<string, number> = { hugexl: 700_000 };
+    const mock = await startTgApiMock({
+      token: TG_TOKEN,
+      routes: {
+        getFile: (req) => {
+          const id = (req.json as { file_id: string }).file_id;
+          const name = id.replace(/^test-file-id-/u, "").replace(/-not-real$/u, "");
+          const b = files[name];
+          return b ? ok({ file_id: id, file_unique_id: `test-uniq-${name}`, file_size: declared[name] ?? b.length, file_path: `photos/file_${name}.bin` }) : fail(400, "Bad Request: wrong file_id or the file is temporarily unavailable");
+        },
+      },
+    });
+    for (const [name, b] of Object.entries(files)) mock.on(`file:photos/file_${name}.bin`, { bytes: b });
+    const gcs = await startGcsMock();
+    const store = new GcsClient({ bucket: gcs.bucket, apiBase: gcs.base, tokens: { token: async () => gcs.token, invalidate: () => {} }, retryDelaysMs: [1, 1] });
+    const api = new TgBotApi({ base: mock.base, token: new Secret(TG_TOKEN) });
+    const sizes = (name: string, xlBytes = 300_000) => [size(`${name}s`, 90, 68, 1_500), size(`${name}xl`, 1280, 960, xlBytes), size(name, 2560, 1920, 700_000)];
+    try {
+      await connected();
+      await ingest(
+        msg({ message_id: 1, at: t(1), caption: "engine bay", extra: { photo: [size("s", 90, 68, 1_500), size("xl", 1280, 960, 300_000), size("orig", 2560, 1920, 700_000)] } }),
+        msg({ message_id: 2, at: t(2), extra: { document: { ...tgFile("scan", { mime_type: "image/png", file_name: "Rustam passport.png", file_size: SCAN.length }), thumbnail: size("th", 240, 320, THUMB.length) } } }),
+        msg({ message_id: 3, at: t(3), extra: { document: tgFile("shot", { mime_type: "image/png", file_name: "shot.png", file_size: SHOT.length }) } }),
+        msg({ message_id: 4, at: t(4), extra: { document: { ...tgFile("pdf", { mime_type: "application/pdf", file_name: "invoice.pdf", file_size: PDF.length }), thumbnail: size("th", 240, 320, THUMB.length) } } }),
+        msg({ message_id: 5, at: t(5), extra: { sticker: tgFile("st", { mime_type: "image/webp", file_size: STICKER.length }) } }),
+        msg({ message_id: 6, at: t(6), from: OWNER, extra: { photo: sizes("echo") } }),
+        msg({ message_id: 7, at: t(7), extra: { photo: [size("hugexl", 1280, 960, 300_000), size("huge", 2560, 1920, 700_000)] } }),
+        msg({ message_id: 8, at: t(8), extra: { photo: [size("badxl", 1280, 960, 300_000), size("bad", 2560, 1920, 700_000)] } }),
+      );
+      const r = await run({ api, store });
+      expect(r).toMatchObject({ messages: 7, echoes: 1, media_stored: 7, media_failed: 0, media_previews: 3, media_previews_failed: 1 });
+      const id = async (n: number) => (await logged(n)).message_id;
+      const [m1, m2, m3, m7, m8] = [await id(1), await id(2), await id(3), await id(7), await id(8)];
+      expect([...gcs.objects.keys()].filter((k) => k.startsWith("previews/")).sort()).toEqual([m1, m2, m3].map((m) => `previews/${m}/0.json`).sort());
+      expect(gcs.json(`previews/${m1}/0.json`)).toEqual({ v: 1, message_id: m1, idx: 0, mime: "image/jpeg", w: 1280, h: 960, data: XL.toString("base64") });
+      expect(gcs.json(`previews/${m2}/0.json`)).toMatchObject({ mime: "image/jpeg", w: 240, h: 320, data: THUMB.toString("base64") });
+      expect(gcs.json(`previews/${m3}/0.json`)).toMatchObject({ mime: "image/png", w: 390, h: 844, data: SHOT.toString("base64") });
+      expect((await db.query("SELECT message_id, mime, w, h, bytes, source FROM crm_message_previews ORDER BY created_at, message_id")).rows.map((x) => x as Record<string, unknown>).sort((a, b) => String(a.message_id).localeCompare(String(b.message_id)))).toEqual(
+        [
+          { message_id: m1, mime: "image/jpeg", w: 1280, h: 960, bytes: XL.length, source: "photo" },
+          { message_id: m2, mime: "image/jpeg", w: 240, h: 320, bytes: THUMB.length, source: "thumbnail" },
+          { message_id: m3, mime: "image/png", w: 390, h: 844, bytes: SHOT.length, source: "original" },
+        ].sort((a, b) => a.message_id.localeCompare(b.message_id)),
+      );
+      // every file itself is stored, whatever came of its copy; m7's 1280 size too large (getFile) - no copy, no failure
+      expect(await tg.mediaCounts()).toMatchObject({ stored: 7, skipped: 1, failed: 0, pending: 0 });
+      expect([m7, m8].every((m) => !gcs.objects.has(`previews/${m}/0.json`))).toBe(true);
+      // getFile for each file, then the photo size or the thumbnail - never the PDF's thumbnail or the echo's sizes
+      const asked = mock.requests.filter((q) => q.route === "getFile").map((q) => (q.json as { file_id: string }).file_id.replace(/^test-file-id-|-not-real$/gu, ""));
+      expect(asked.sort()).toEqual(["bad", "badxl", "huge", "hugexl", "orig", "pdf", "scan", "shot", "st", "th", "xl"].sort());
+      expect(mock.requests.some((q) => q.route === "file:photos/file_hugexl.bin")).toBe(false);
+      // the log: ids, counts and an error class - never a name, a file id, a path or the token
+      expect(lines.join("\n")).toMatch(/tg-worker media=\d+ preview failed error=TgApiError:INPUT/u);
+      for (const s of ["passport", "Rustam", "not-real", "photos/", TG_TOKEN, "test-uniq"]) expect(lines.join("\n"), s).not.toContain(s);
+      // the status file counts the copies held
+      expect((await buildTgStatus(tg, null, new Date())).media).toEqual({ pending: 0, failed: 0, too_large: 0, previews: 3 });
+      // a redelivered copy write (a crash after the object, before its row): the same name is written again, once
+      await db.query("DELETE FROM crm_message_previews WHERE message_id = $1", [m3]);
+      await db.query("UPDATE crm_tg_media SET status = 'pending', next_attempt_at = now() WHERE message_id = $1", [m3]);
+      expect(await run({ api, store })).toMatchObject({ media_stored: 1, media_previews: 1, media_previews_failed: 0 });
+      expect(gcs.writes(`previews/${m3}/0.json`)).toBe(2);
+      expect(await count("crm_message_previews")).toBe(3);
+    } finally {
+      await mock.close();
+      await gcs.close();
+    }
+  });
+
+  it("copies older than 14 days go every hour - the object, then its row; one whose object cannot be deleted now stays for the next hour; without the bucket the rows only", async () => {
+    const { MessagePreviewRepository } = await import("../src/storage/previews.js");
+    const { tgHousekeeping } = await import("../src/telegram/inbound.js");
+    const previews = new MessagePreviewRepository(db);
+    const gcs = await startGcsMock();
+    const store = new GcsClient({ bucket: gcs.bucket, apiBase: gcs.base, tokens: { token: async () => gcs.token, invalidate: () => {} }, retryDelaysMs: [1, 1] });
+    try {
+      const ids: string[] = [];
+      for (let i = 0; i < 4; i += 1) {
+        const id = (await messages.insertMessage({ channel: "telegram", external_id: `b:1:2:${900 + i}`, direction: "in", source: "live", customer_id: null, type: "image", sent_at: AT, media: [{ kind: "image" }] }))!;
+        ids.push(id);
+        await previews.record({ message_id: id, idx: 0, object_name: `previews/${id}/0.json`, mime: "image/jpeg", w: 10, h: 10, bytes: 100, source: "original" });
+        gcs.put(`previews/${id}/0.json`, { v: 1 });
+      }
+      // three past 14 days; the newest stays
+      for (let i = 0; i < 3; i += 1) await db.query("UPDATE crm_message_previews SET created_at = now() - make_interval(days => $2) WHERE message_id = $1", [ids[i], 17 - i]);
+      // the bucket fails on the first of them (three tries): it stays for the next hour; the third's object is gone already
+      gcs.objects.delete(`previews/${ids[2]}/0.json`);
+      gcs.failNext.push(503, 503, 503);
+      const h = await tgHousekeeping(tg, { retentionDays: 30, heldDays: 7, store });
+      expect(h.expired_previews).toBe(2);
+      expect((await db.query<{ message_id: string }>("SELECT message_id FROM crm_message_previews ORDER BY message_id")).rows.map((r) => r.message_id).sort()).toEqual([ids[0], ids[3]].sort());
+      expect([...gcs.objects.keys()].sort()).toEqual([`previews/${ids[0]}/0.json`, `previews/${ids[3]}/0.json`].sort());
+      // the next hour: deleted; without a bucket (TG_MEDIA off) the rows go anyway (the bucket's lifecycle rule takes the objects)
+      expect((await tgHousekeeping(tg, { retentionDays: 30, heldDays: 7, store })).expired_previews).toBe(1);
+      await db.query("UPDATE crm_message_previews SET created_at = now() - interval '15 days'");
+      expect((await tgHousekeeping(tg, { retentionDays: 30, heldDays: 7, store: null })).expired_previews).toBe(1);
+      expect(await previews.count()).toBe(0);
+      expect(gcs.objects.has(`previews/${ids[3]}/0.json`)).toBe(true);
+    } finally {
+      await gcs.close();
+    }
+  });
+
+  it("when the loop starts, customers' images of the last 14 days without a copy get one from the bucket's stored file (at most 600 KB) - no Telegram call; older, larger, the company's and copied ones none", async () => {
+    const gcs = await startGcsMock();
+    const store = new GcsClient({ bucket: gcs.bucket, apiBase: gcs.base, tokens: { token: async () => gcs.token, invalidate: () => {} }, retryDelaysMs: [1, 1] });
+    const calls: string[] = [];
+    const api: TgBotApiLike = {
+      getMe: async () => (calls.push("getMe"), Promise.reject(new Error("unused"))),
+      getWebhookInfo: async () => (calls.push("getWebhookInfo"), Promise.reject(new Error("unused"))),
+      getBusinessConnection: async () => (calls.push("getBusinessConnection"), Promise.reject(new Error("unused"))),
+      getFile: async () => (calls.push("getFile"), Promise.reject(new Error("unused"))),
+      downloadFile: async () => (calls.push("download"), Promise.reject(new Error("unused"))),
+    };
+    try {
+      const now = Date.now();
+      const add = async (n: number, o: { direction?: "in" | "echo"; daysAgo?: number; kind?: string; mime?: string; bytes: Buffer; preview?: boolean }) => {
+        const id = (await messages.insertMessage({
+          channel: "telegram", external_id: `b:1:2:${800 + n}`, direction: o.direction ?? "in", source: "live", customer_id: null, type: o.kind === "document" ? "document" : "image",
+          sent_at: new Date(now - (o.daysAgo ?? 1) * 86_400_000).toISOString(), media: [{ kind: o.kind ?? "image", mime_type: o.mime ?? "image/jpeg" }],
+        }))!;
+        await tg.addMedia([{ message_id: id, idx: 0, file_id: `test-file-id-b${n}-not-real`, file_unique_id: `test-uniq-b${n}`, kind: o.kind ?? "image", mime_type: o.mime ?? "image/jpeg", size: o.bytes.length, preview: { file_id: `test-file-id-b${n}-not-real`, file_unique_id: `test-uniq-b${n}`, size: o.bytes.length, w: 1280, h: 960 } }]);
+        const row = (await db.query<{ id: string }>("SELECT id::text AS id FROM crm_tg_media WHERE message_id = $1", [id])).rows[0]!;
+        await tg.finishMedia(row.id, { status: "stored", object_name: `media/telegram/2026/10/test-uniq-b${n}.bin`, sha256: "ab".repeat(32), stored_size: o.bytes.length });
+        gcs.putBytes(`media/telegram/2026/10/test-uniq-b${n}.bin`, o.bytes, "image/jpeg");
+        if (o.preview) await new (await import("../src/storage/previews.js")).MessagePreviewRepository(db).record({ message_id: id, idx: 0, object_name: `previews/${id}/0.json`, mime: "image/jpeg", w: 1, h: 1, bytes: 1, source: "original" });
+        return id;
+      };
+      const fresh = await add(1, { bytes: jpegOf(1280, 960, 400) });
+      const doc = await add(2, { kind: "document", mime: "image/png", bytes: pngOf(300, 200) });
+      await add(3, { bytes: jpegOf(2560, 1920, 700_000) });
+      await add(4, { daysAgo: 20, bytes: jpegOf(1280, 960) });
+      await add(5, { direction: "echo", bytes: jpegOf(1280, 960) });
+      await add(6, { preview: true, bytes: jpegOf(1280, 960) });
+      await add(7, { kind: "document", mime: "application/pdf", bytes: Buffer.from("%PDF-1.7") });
+      const inbound = worker({ api, store });
+      expect(await inbound.backfillPreviews()).toBe(2);
+      expect([...gcs.objects.keys()].filter((k) => k.startsWith("previews/")).sort()).toEqual([`previews/${fresh}/0.json`, `previews/${doc}/0.json`].sort());
+      expect(gcs.json(`previews/${fresh}/0.json`)).toMatchObject({ mime: "image/jpeg", w: 1280, h: 960 });
+      expect(gcs.json(`previews/${doc}/0.json`)).toMatchObject({ mime: "image/png", w: 300, h: 200 });
+      expect(calls).toEqual([]);
+      expect(lines).toContain("tg-worker previews=2 (earlier images, from the bucket)");
+      // once: nothing left to copy
+      expect(await inbound.backfillPreviews()).toBe(0);
+      // the loop does it when it starts (now the one whose row was there before too)
+      await db.query("DELETE FROM crm_message_previews");
+      const stop = new AbortController();
+      stop.abort();
+      await runTgWorkerLoop(inbound, { intervalSeconds: 1, retentionDays: 30, heldDays: 7, signal: stop.signal, log: () => {} });
+      expect(await count("crm_message_previews")).toBe(3);
+      expect(calls).toEqual([]);
     } finally {
       await gcs.close();
     }
@@ -1468,7 +1720,7 @@ describe("tg-worker: status file", () => {
         webhook: { set: true, ours: true, pending: 2, last_error_at: "2026-10-10T05:00:00.000Z", last_error: expect.stringContaining("503 Service Unavailable"), error_kind: null },
         connections: { allowed: 1, pending: 1, denied: 0, disabled: 0, can_reply: 1, extra_rights: 1 },
         inbox: { pending: 0, held: 0, parked: 0 },
-        media: { pending: 0, failed: 0, too_large: 0 },
+        media: { pending: 0, failed: 0, too_large: 0, previews: 0 },
         last_update_at: null,
       });
       expect(json.webhook.last_error.length).toBeLessThanOrEqual(120);

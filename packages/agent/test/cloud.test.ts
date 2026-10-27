@@ -48,7 +48,7 @@ import { WebUserRepository, WEB_APPROVAL_REFUSED } from "../src/storage/web-user
 import { channelDecision } from "../src/v6/channels.js";
 import { KIT_VERSION } from "../src/version.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
-import { AAA_DATE as AAA_FIXTURE_DATE, AAA_FIXTURE_DIR, AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, seedTelegramSenders, SEED_EMAIL, SEED_KEY, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
+import { AAA_DATE as AAA_FIXTURE_DATE, AAA_FIXTURE_DIR, AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, seedTelegramMedia, seedTelegramSenders, SEED_EMAIL, SEED_KEY, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
 import type { ThumbList, ThumbSource } from "../src/x5/thumbs.js";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { TelegramRepository, tgExternalId } from "../src/storage/telegram.js";
@@ -2264,6 +2264,31 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
     const m = (id: string) => state.messages.messages.find((x) => x.message_id === id)!;
     expect(m(more.live)).toMatchObject({ kind: "location", text_redacted: null, edited: false, deleted: false });
     expect(m(tg.edited)).toMatchObject({ kind: "text", edited: true });
+  });
+
+  it("kit 0.12.11 ② messages.json media: each attachment's kind, type, size, redacted file name, where the file is and whether a screen copy can be shown - never a file id, Meta media id, hash or object name; a caption stays the text", async () => {
+    const { inbound } = await seed();
+    await seedTelegram(db);
+    const media = await seedTelegramMedia(db);
+    // a WhatsApp image keeps Meta's media id and hash only (nothing downloaded): metadata, no state, no copy
+    const wa = (await new MessageRepository(db).insertMessage({
+      channel: "whatsapp", external_id: "wamid.IMG1", direction: "in", source: "live", customer_id: "C1", type: "image", sent_at: "2026-10-11T01:30:00Z", text: null,
+      media: [{ kind: "image", id: "meta-media-id-0001", mime_type: "image/jpeg", sha256: "cd".repeat(32) }],
+    }))!;
+    const state = await buildCloudState(db, { now: () => NOW });
+    const m = (id: string) => state.messages.messages.find((x) => x.message_id === id)!;
+    expect(m(media.photo)).toMatchObject({ kind: "image", text_redacted: "engine bay, as asked", media: [{ idx: 0, kind: "image", mime_type: "image/jpeg", size: 1_288_490, filename_redacted: null, state: "stored", preview: true }] });
+    expect(m(media.pending).media).toEqual([{ idx: 0, kind: "image", mime_type: "image/jpeg", size: 180_000, filename_redacted: null, state: "pending", preview: false }]);
+    // the file name with the customer's names masked, as a text is
+    expect(m(media.scan).media).toEqual([{ idx: 0, kind: "document", mime_type: "image/png", size: 2_400_000, filename_redacted: "[NAME] [NAME] passport.png", state: "stored", preview: true }]);
+    expect(m(media.big).media).toEqual([{ idx: 0, kind: "document", mime_type: "application/pdf", size: 25_000_000, filename_redacted: "price_list.pdf", state: "too_large", preview: false }]);
+    expect(m(media.echo)).toMatchObject({ direction: "echo", media: [{ kind: "image", state: "skipped", preview: false }] });
+    expect(m(wa).media).toEqual([{ idx: 0, kind: "image", mime_type: "image/jpeg", size: null, filename_redacted: null, state: null, preview: false }]);
+    // a message without attachments: null
+    expect(m(inbound).media).toBeNull();
+    expect(state.messages.messages.every((x) => x.media === null || (Array.isArray(x.media) && x.media.length > 0))).toBe(true);
+    const all = JSON.stringify(state.messages);
+    for (const s of ["AgADseed", "not-real", "meta-media-id", "ab".repeat(32), "cd".repeat(32), "media/telegram", "previews/", `${SEED_TG.last_name} passport`, "sha256", "file_unique_id", "object_name"]) expect(all, s).not.toContain(s);
   });
 
   it("approvals.json masks the inquiry text with the inquirer's names as well as the recipient's: a Telegram inquiry broadcast to a WhatsApp customer of its cluster (SCR-3)", async () => {
