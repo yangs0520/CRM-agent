@@ -508,7 +508,7 @@ describe("kit 0.12.11 [보내기] (send_now from the dedicated address): a boile
     const text =
       "TEST BUYER님, 안녕하세요. G9 AUTO TRADERS입니다.\n소개해 드릴 차량의 사진과 정보를 아래 페이지에 정리했습니다.\nhttps://g9-promo.web.app\n\n관심 있는 차량이 있으면 이 대화로 알려 주세요.\n이런 차량 안내를 더 받지 않으시려면 '광고 수신거부'라고 답장해 주세요.";
     const n = await count();
-    expect(await ask(now(T("T11", { web_draft_id: rid, lang: "ko" }), text))).toMatchObject({ ok: false, error: "사진 페이지가 아직 배포되지 않았습니다 — VM 관리 화면 [웹 시안]에서 승인키로 배포한 뒤 보내세요" });
+    expect(await ask(now(T("T11", { web_draft_id: rid, lang: "ko" }), text))).toMatchObject({ ok: false, error: "사진 페이지가 아직 배포되지 않았습니다 — 전용 주소 [사진 페이지 승인] 또는 VM 관리 화면 [웹 시안]에서 배포한 뒤 보내세요" });
     expect(await count()).toBe(n);
     await db.query(
       `UPDATE crm_web_drafts SET status = 'released', live_url = 'https://g9-promo.web.app', approved_at = $2, approved_by = 'approver@example.test',
