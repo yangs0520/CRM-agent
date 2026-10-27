@@ -18,6 +18,11 @@
  * (the web keeps one review draft per page), and its release replaces no other page. Released, it keeps its address
  * (page_url = the web's liveUrl) and STUDIO's expiry, and is taken down at the customer's deal end + keep days
  * (remove_at · removed_at - studio/remove-page.ts); the status stays "released".
+ *
+ * Kit 0.12.11 (migration 027_studio_approve, owner 2026-10-26 ① "VM 보관 + 로그인 토큰"): an approver's [사진 페이지 승인] on
+ * the dedicated address is a request on the row (approve_requested_* - requestApproval) that the studio service, the one
+ * process with the STUDIO 승인키, takes (pendingApprovals) through the same approval as the admin screen and closes
+ * (approvalRequestDone). 4-1: the automatic T11 [링크 보내기] draft of a released customer page (auto_link_* - once).
  */
 import { MAX_PAGE_URL, type CrmInbound, type DraftReason, type FailureStage, type PageAudience, type StudioRef } from "../studio/contract.js";
 import type { Db, Queryable } from "./db.js";
@@ -133,15 +138,33 @@ export interface WebDraftRow {
   /** The last removal try's code (busy, release-failed, http-…) and how many failed in the current day. */
   remove_error: string | null;
   remove_fails: number;
+  /**
+   * Kit 0.12.11 (migration 027_studio_approve): the dedicated address's [사진 페이지 승인] (STUDIO_APPROVE) - who asked (the
+   * address the Firebase token proved), when, the plate · VIN label check, the screen request's id; done when the studio
+   * service took it (released, or why not in Korean - approve_request_error). Never the key.
+   */
+  approve_requested_by: string | null;
+  approve_requested_at: string | null;
+  approve_plate_checked: boolean | null;
+  approve_request_id: string | null;
+  approve_request_done_at: string | null;
+  approve_request_error: string | null;
+  /** Kit 0.12.11 (4-1): the T11 draft the VM made by itself once the page was released, or why not; when it looked. */
+  auto_link_dispatch_id: string | null;
+  auto_link_reason: string | null;
+  auto_link_at: string | null;
 }
 
 const COLUMNS = `request_id, site_id, reason, ref, requested_by, status, draft_id, preview_url, version_name, config_version, expire_time,
   counts, failure_stage, failure_code, approve_error, approved_by, approved_at, live_url, release_name, request_sent_at, released_sent_at,
   last_error, events, created_at, updated_at, audience, page_id, page_url, preview_page_url, page_expires_at, remove_at, remove_keep_days,
-  removed_at, remove_error, remove_fails`;
+  removed_at, remove_error, remove_fails, approve_requested_by, approve_requested_at, approve_plate_checked, approve_request_id,
+  approve_request_done_at, approve_request_error, auto_link_dispatch_id, auto_link_reason, auto_link_at`;
 
 type Ts = Date | string | null;
-type TsColumn = "expire_time" | "approved_at" | "request_sent_at" | "released_sent_at" | "created_at" | "updated_at" | "page_expires_at" | "remove_at" | "removed_at";
+type TsColumn =
+  | "expire_time" | "approved_at" | "request_sent_at" | "released_sent_at" | "created_at" | "updated_at" | "page_expires_at" | "remove_at" | "removed_at"
+  | "approve_requested_at" | "approve_request_done_at" | "auto_link_at";
 type Raw = Omit<WebDraftRow, TsColumn> & Record<TsColumn, Ts>;
 const iso = (v: Ts): string | null => (v === null ? null : new Date(v).toISOString());
 const toRow = (r: Raw): WebDraftRow => ({
@@ -157,6 +180,9 @@ const toRow = (r: Raw): WebDraftRow => ({
   removed_at: iso(r.removed_at),
   remove_keep_days: r.remove_keep_days === null ? null : Number(r.remove_keep_days),
   remove_fails: Number(r.remove_fails ?? 0),
+  approve_requested_at: iso(r.approve_requested_at ?? null),
+  approve_request_done_at: iso(r.approve_request_done_at ?? null),
+  auto_link_at: iso(r.auto_link_at ?? null),
 });
 
 /** A released customer page as the removal job sees it (dueRemovals). */
@@ -469,6 +495,101 @@ export class WebDraftRepository {
                                       THEN rtrim(preview_url, '/') || '/p/' || coalesce(page_id, left(request_id, 12)) || '/' ELSE preview_page_url END
         WHERE request_id = $1 AND status = 'approving'`,
       [requestId, code, at, status],
+    );
+  }
+
+  // ---------------------------------------------------------------- the dedicated address's approval (kit 0.12.11)
+
+  /**
+   * An approver's [사진 페이지 승인] (STUDIO_APPROVE through the bridge), under a row lock: the request is recorded on a
+   * ready or refused row - by = the address the Firebase token proved, the plate · VIN label check, the screen request's
+   * id - and the history gets a crmApproveRequest step. "same": this screen request is the row's already (a bridge pass
+   * that stopped before its answer); "open": another request of the row is not done yet; "not-ready": no such row, or
+   * not ready / refused. updated_at stays (it is the last change of status). The studio service takes it
+   * (pendingApprovals) and closes it (approvalRequestDone).
+   */
+  async requestApproval(requestId: string, p: { by: string; screenRequest: string; at: string }): Promise<"recorded" | "same" | "open" | "not-ready"> {
+    return this.db.transaction(async (tx) => {
+      const { rows } = await tx.query<Raw>(`SELECT ${COLUMNS} FROM crm_web_drafts WHERE request_id = $1 FOR UPDATE`, [requestId]);
+      const row = rows[0] ? toRow(rows[0]) : null;
+      if (!row) return "not-ready";
+      if (row.approve_request_id === p.screenRequest) return "same";
+      if (row.approve_request_id && !row.approve_request_done_at) return "open";
+      if (row.status !== "ready" && row.status !== "approve_failed") return "not-ready";
+      await tx.query(
+        `UPDATE crm_web_drafts SET approve_requested_by = left($2, 254), approve_requested_at = $3, approve_plate_checked = true, approve_request_id = $4,
+                approve_request_done_at = NULL, approve_request_error = NULL,
+                events = (events || jsonb_build_array(jsonb_build_object('type', 'crmApproveRequest', 'at', $5::text)))
+          WHERE request_id = $1`,
+        [requestId, p.by, p.at, p.screenRequest, p.at],
+      );
+      return "recorded";
+    });
+  }
+
+  /** The dedicated address's requests not done yet, oldest first (the studio service's approval pass). */
+  async pendingApprovals(limit = 5): Promise<WebDraftRow[]> {
+    const { rows } = await this.db.query<Raw>(
+      `SELECT ${COLUMNS} FROM crm_web_drafts WHERE approve_request_id IS NOT NULL AND approve_request_done_at IS NULL
+        ORDER BY approve_requested_at, request_id LIMIT $1`,
+      [limit],
+    );
+    return rows.map(toRow);
+  }
+
+  /**
+   * The studio service closed the request: released (error null) or why not (Korean - no key, no address, no body). Only
+   * the open request of that screen request; false when it was closed or replaced already.
+   */
+  async approvalRequestDone(requestId: string, screenRequest: string, at: string, error: string | null): Promise<boolean> {
+    const { rows } = await this.db.query(
+      `UPDATE crm_web_drafts SET approve_request_done_at = $3, approve_request_error = left($4, 300)
+        WHERE request_id = $1 AND approve_request_id = $2 AND approve_request_done_at IS NULL RETURNING request_id`,
+      [requestId, screenRequest, at, error],
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * The preview page an approver opens before [사진 페이지 승인] (the web API's preview route - never written to the bucket
+   * or a log): a customer page requested for a customer, built and not released, its preview not expired at `now`. The
+   * customer page's own preview page (preview_page_url), else the channel's root; null otherwise.
+   */
+  async previewOf(requestId: string, now: string): Promise<{ url: string; expires_at: string | null } | null> {
+    const { rows } = await this.db.query<{ audience: string; status: DraftStatus; preview_url: string | null; preview_page_url: string | null; expire_time: Date | string | null; linked: boolean }>(
+      `SELECT d.audience, d.status, d.preview_url, d.preview_page_url, d.expire_time,
+              EXISTS (SELECT 1 FROM crm_web_draft_links l WHERE l.request_id = d.request_id) AS linked
+         FROM crm_web_drafts d WHERE d.request_id = $1`,
+      [requestId],
+    );
+    const r = rows[0];
+    if (!r || !r.linked || r.audience !== "customer" || !["ready", "approving", "approve_failed"].includes(r.status)) return null;
+    const url = r.preview_page_url ?? r.preview_url;
+    const expires = iso(r.expire_time);
+    if (!url || (expires !== null && Date.parse(expires) <= Date.parse(now))) return null;
+    return { url, expires_at: expires };
+  }
+
+  /**
+   * 4-1 (kit 0.12.11): released customer pages requested for a customer, not taken down, that the VM has not looked at for
+   * an automatic T11 draft yet - oldest release first, with their customers.
+   */
+  async autoLinkDue(limit = 5): Promise<Array<{ request_id: string; customers: string[] }>> {
+    const { rows } = await this.db.query<{ request_id: string; customers: string[] }>(
+      `SELECT d.request_id, array_agg(l.customer_id ORDER BY l.created_at, l.customer_id) AS customers
+         FROM crm_web_drafts d JOIN crm_web_draft_links l ON l.request_id = d.request_id
+        WHERE d.status = 'released' AND d.audience = 'customer' AND d.removed_at IS NULL AND d.auto_link_at IS NULL
+        GROUP BY d.request_id, d.approved_at ORDER BY d.approved_at, d.request_id LIMIT $1`,
+      [limit],
+    );
+    return rows.map((r) => ({ request_id: r.request_id, customers: [...new Set(r.customers)] }));
+  }
+
+  /** The automatic T11 draft of a page was made (its dispatch) or not (why - the VM's words); once a page. */
+  async autoLinkDone(requestId: string, p: { dispatchId: string | null; reason: string | null; at: string }): Promise<void> {
+    await this.db.query(
+      "UPDATE crm_web_drafts SET auto_link_dispatch_id = $2, auto_link_reason = left($3, 300), auto_link_at = $4 WHERE request_id = $1 AND auto_link_at IS NULL",
+      [requestId, p.dispatchId, p.reason, p.at],
     );
   }
 

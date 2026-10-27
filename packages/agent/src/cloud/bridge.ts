@@ -86,6 +86,14 @@
  * recorded as web:<address> (gap G3; apps-script:<address> for the Apps Script screen). DISPATCH_CANCEL - [보내기 취소]
  * of an approved Telegram send the sender has not taken (every Telegram approval waits `sendDelaySeconds` first, Q178).
  *
+ * Kit 0.12.11 (owner 2026-10-26 ① "VM 보관 + 로그인 토큰"): STUDIO_APPROVE - an approver's [사진 페이지 승인] on the dedicated
+ * address only (via web, approver role, the plate · VIN label check; the web API wants a Google sign-in within 30
+ * minutes). The bridge never holds the STUDIO 승인키: it records the request on the draft row and the studio service, the
+ * one process with the key the owner registered on the VM, approves it (studio/vm-key.ts); web_pages.json says whether
+ * that can happen now (studio_approve) and each page's request. 4-1: a released customer page gets its T11 [링크 보내기]
+ * draft by itself (autoLink - pending in 발송 승인, every gate as it is; CRM_AUTO_LINK, on unless "off"), and a second
+ * link draft of a page waiting for the same customer is refused (LINK_DRAFT_PENDING).
+ *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
  * and the customer's own names masked - stored, WhatsApp profile and Telegram names and the linked buyer's names,
  * messages/aliases.ts; an approval card's inquiry text with its inquirer's names and its recipient's); numbers and
@@ -115,6 +123,7 @@ import {
   DraftGateError,
   firstContacts,
   pageLink,
+  pagePhotos,
   PROPOSAL_WITHDRAWN,
   proposalWithdrawn,
   urlCount,
@@ -152,7 +161,10 @@ import { MARK_REF_RE, MARK_SET_MAX, STUDIO_REQUEST_ID_RE } from "../studio/contr
 import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
 import { MarkInputError, markRequestId, MARKS_OFF_TEXT } from "../studio/marks.js";
 import { buildMarks, type CloudMarks } from "./marks.js";
-import { CUSTOMER_PAGES_OFF_TEXT } from "../studio/settings.js";
+import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT, PLATE_CHECK_REQUIRED } from "../studio/settings.js";
+import { readStudioKeyStatus, STUDIO_APPROVE_PUBLIC, studioApproveOff } from "../studio/vm-key.js";
+import { NO_PHOTOS_REFUSED, STATUS_TEXT as DRAFT_STATUS_TEXT } from "../admin/web-drafts.js";
+import { WebDraftRepository } from "../storage/web-drafts.js";
 import { buildTemplates, buildWebPages, type CloudTemplates, type CloudWebPages } from "./templates.js";
 import { buildPhotoInfo, buildPhotoPicks, type CloudPhotoInfo, type CloudPhotoPicks, type CloudThumbsSwitch } from "./photo-info.js";
 import { THUMB_INFO_WINDOW_MS, THUMBS_OFF, thumbStateName, writeThumbState } from "./thumbs.js";
@@ -279,6 +291,7 @@ export const REQUEST_KINDS = [
   "PROPOSAL_DRAFT",
   "SEARCH_THUMBS",
   "DISPATCH_CANCEL",
+  "STUDIO_APPROVE",
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -647,7 +660,7 @@ export interface CloudRequest {
   lang?: TemplateLang;
   /** TEMPLATE_DRAFT: the ERP contract lines (erp_vid, ≤ 10) whose values fill the slots. */
   erp_vids?: string[];
-  /** TEMPLATE_DRAFT: the released STUDIO page (crm_web_drafts.request_id) for {{page_url}}. */
+  /** TEMPLATE_DRAFT: the released STUDIO page (crm_web_drafts.request_id) for {{page_url}}; STUDIO_APPROVE (kit 0.12.11): the page to approve. */
   web_draft_id?: string;
   /** TEMPLATE_DRAFT: B/L number, vessel and ETA typed for T08 (checked). */
   manual?: ManualValues;
@@ -681,6 +694,8 @@ export interface CloudRequest {
   send_now?: true;
   /** With send_now: SHA-256 (64 hex) of the text the screen showed, the VM's slots as {{slot}} (G9's account {{g9_bank}}). */
   shown_sha256?: string;
+  /** STUDIO_APPROVE (kit 0.12.11): the approver ticked the plate · VIN label check on the preview page (web_draft_id). */
+  plate_checked?: true;
   actor: string;
   at?: string;
   gs_version?: string;
@@ -1080,6 +1095,7 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   if (kind === "STUDIO_PICKS") return checkPicksRequest(r, out);
   if (kind === "MARK_SET" || kind === "MARK_CLEAR" || kind === "MARK_LIST") return checkMarkRequest(r, out);
   if (kind === "INQUIRY_SEARCH" || kind === "PROPOSAL_DRAFT" || kind === "SEARCH_THUMBS") return checkFlowRequest(r, out);
+  if (kind === "STUDIO_APPROVE") return checkStudioApprove(r, out);
   if (kind === "INQUIRY_TEST") {
     const text = typeof r.text === "string" ? r.text.trim() : "";
     if (!text) return { ok: false, error: "문의 내용을 입력하세요" };
@@ -1343,6 +1359,39 @@ export function markLeftOut(sent: number, notFound: readonly string[], skipped: 
     ...(skipped ? [`수집기 출품 키가 없는 차량 ${skipped}대`] : []),
   ];
   return `AAA 추적 요청 ${sent}대 · 뺀 차량 ${notFound.length + skipped}대 — ${why.join(" · ")}`;
+}
+
+// kit 0.12.11: [사진 페이지 승인] on the dedicated address (STUDIO_APPROVE) and the T11 link drafts (4-1)
+/** STUDIO_APPROVE from the Apps Script screen (its actor is the screen's word, not a proved sign-in): the same text as Code.gs. */
+export const STUDIO_APPROVE_WEB_ONLY = "사진 페이지 승인은 전용 주소(g9-crm.web.app)에서만 — 이 화면은 VM 관리 화면 [웹 시안]";
+/** A page whose approval request is not done yet (the studio service takes it within seconds). */
+export const STUDIO_APPROVE_OPEN = "이 사진 페이지는 승인 중입니다 — 곧 '배포됨'으로 바뀝니다";
+export const STUDIO_APPROVE_EXPIRED = "미리보기 기간이 지난 시안입니다 — 차량 제시에서 새로 요청하세요";
+/** A T11 draft of the page for the customer is waiting in 발송 승인 already (the automatic one, or an earlier [링크 보내기]). */
+export const LINK_DRAFT_PENDING = "링크 초안이 발송 승인에 있습니다 — 발송 승인에서 승인하거나 반려하세요";
+/** The automatic link drafts of a pass at most (each runs every draft gate); the rest wait. */
+export const AUTO_LINK_PER_PASS = 5;
+/** The cloud-sync service's switch (`sudo g9crm studio pages link on|off` - /etc/g9-crm/studio-pages.env); unset = on. */
+export const AUTO_LINK_ENV = "CRM_AUTO_LINK";
+/** CRM_AUTO_LINK: on unless it reads "off" (any case, spaces around). */
+export const autoLinkFromEnv = (env: Readonly<Record<string, string | undefined>>): boolean => (env[AUTO_LINK_ENV] ?? "").trim().toLowerCase() !== "off";
+/** auto_link_reason of a page while the switch is off. */
+export const AUTO_LINK_OFF = "배포 뒤 자동 링크 초안이 꺼져 있습니다 — [링크 보내기]로 만드세요 (켜기: sudo g9crm studio pages link on)";
+export const AUTO_LINK_NO_T11 = "T11 차량 사진 페이지 안내가 사용 중이 아닙니다 — VM 에서 sudo g9crm templates approve T11";
+/** The screen request id of a page's automatic T11 draft for a customer (its dispatch draft-<id>): one per page and customer. */
+export const autoLinkId = (pageRequestId: string, customerId: string): string => `autolink-${createHash("sha256").update(`crm-auto-link:${pageRequestId}:${customerId}`).digest("hex").slice(0, 24)}`;
+
+/**
+ * STUDIO_APPROVE (kit 0.12.11): from the dedicated address only - the Apps Script actor is what that screen says, not a
+ * proved sign-in (the role check is checkRequest's: approvers) - a page id and the plate · VIN label check ticked.
+ */
+function checkStudioApprove(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
+  if (out.via !== "web") return { ok: false, error: STUDIO_APPROVE_WEB_ONLY };
+  if (typeof r.web_draft_id !== "string" || !STUDIO_REQUEST_ID_RE.test(r.web_draft_id)) return { ok: false, error: "사진 페이지 번호가 잘못되었습니다" };
+  if (r.plate_checked !== true) return { ok: false, error: PLATE_CHECK_REQUIRED };
+  out.web_draft_id = r.web_draft_id;
+  out.plate_checked = true;
+  return { ok: true, request: out };
 }
 
 /** A present, non-empty request field. */
@@ -1650,6 +1699,11 @@ export interface CloudBridgeOptions {
    * cloud-sync service sets it from CRM_AUTO_SEARCH (on unless "off"); default false here.
    */
   autoSearch?: boolean;
+  /**
+   * Kit 0.12.11 (4-1): a released customer page gets its T11 link draft by itself (autoLink). The cloud-sync service sets
+   * it from CRM_AUTO_LINK (on unless "off"); default false here - the pages are then marked skipped with AUTO_LINK_OFF.
+   */
+  autoLink?: boolean;
 }
 
 /** What the bridge needs of studio/flow.ts WebDraftFlow (kit 0.12.5: its marks too). */
@@ -1680,6 +1734,8 @@ export class CloudBridge {
   private photoWaits: string[] = [];
   /** The dedicated screen's accounts (crm_web_users), read when a pass has requests (kit 0.12.7). */
   private webUsers: WebUsers = new Map();
+  /** Kit 0.12.11: automatic link drafts that failed unexpectedly, by page (three tries, then the page is marked skipped). */
+  private readonly linkTries = new Map<string, number>();
 
   constructor(
     readonly db: Db,
@@ -1713,6 +1769,12 @@ export class CloudBridge {
       } catch (err) {
         this.log(`cloud-sync auto search error=${(err as Error).name || "Error"}`);
       }
+    }
+    // kit 0.12.11 (4-1): a released customer page's T11 link draft, by itself - a failure never stops the pass
+    try {
+      await this.autoLink();
+    } catch (err) {
+      this.log(`cloud-sync auto link error=${(err as Error).name || "Error"}`);
     }
     // 탐색 · 제시 move on by themselves (PRD Q73); a failure here never stops the pass
     try {
@@ -2009,6 +2071,7 @@ export class CloudBridge {
       return;
     }
     if (req.kind === "MESSAGE_DRAFT") return this.draft(req, by, req.customer_id!);
+    if (req.kind === "STUDIO_APPROVE") return this.studioApprove(req);
     if (req.kind === "TEMPLATE_DRAFT" || req.kind === "STUDIO_REQUEST" || req.kind === "STUDIO_PHOTOS" || req.kind === "STUDIO_THUMBS" || req.kind === "STUDIO_PICKS") {
       if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
       try {
@@ -2282,13 +2345,22 @@ export class CloudBridge {
     screen?: string;
   }): Promise<void> {
     const id = p.customer.customer_id;
-    const page = p.data.web_page && typeof p.data.web_page === "object" ? (p.data.web_page as { live_url: string }) : null;
+    const page = p.data.web_page && typeof p.data.web_page === "object" ? (p.data.web_page as { request_id: string; live_url: string }) : null;
     const { account_included } = await checkDraftText(this.db, p.body, {
       customerId: id, buyerCode: p.buyerCode, erpVids: p.erpVids ?? [], manual: p.manual ?? null, webPage: page, requireAccount: p.requireAccount === true,
     });
     // [보내기] (kit 0.12.11): G9's account goes out at once only with the tick of the same press - refused before the draft
     // is made, so pressing again with the tick makes one draft
     if (p.req.send_now === true && account_included && p.req.confirm_account !== true) throw new DraftGateError(ACCOUNT_CONFIRM_REQUIRED);
+    // kit 0.12.11: one link draft of a page waiting per customer - the automatic one (4-1) or an earlier [링크 보내기]; last,
+    // so a draft that could not go anyway says its own reason
+    if (page) {
+      const waiting = await this.db.query(
+        "SELECT 1 FROM crm_dispatches WHERE status = 'pending_approval' AND data->'web_page'->>'request_id' = $1 AND data->'recipient_ids'->>0 = $2 LIMIT 1",
+        [page.request_id, id],
+      );
+      if (waiting.rows.length) throw new Refused(LINK_DRAFT_PENDING);
+    }
     const first = (await firstContacts(this.db, [id])).has(id);
     await this.crm.recordDispatch({
       dispatch_id: `draft-${p.req.id}`,
@@ -2489,6 +2561,95 @@ export class CloudBridge {
     // one page per pick: a second screen request with it (two at once included) is refused
     if (pick && !(await new PhotoPickRepository(this.db).markUsed(pick.pick_id, req.id, this.now().toISOString()))) throw new Refused(PICKS_USED);
     if (!r.sent) this.log(`cloud-sync studio request=${r.row.request_id.slice(0, 12)} recorded, not confirmed by MQ (g9-crm-studio sends it again)`);
+  }
+
+  /**
+   * STUDIO_APPROVE (kit 0.12.11, owner 2026-10-26 ① "VM 보관 + 로그인 토큰"): an approver's [사진 페이지 승인] on the
+   * dedicated address (checkRequest: via web, the approver role, the plate · VIN label check; the web API: a Google
+   * sign-in within 30 minutes). The bridge never holds the STUDIO 승인키: it records the request on the draft row
+   * (WebDraftRepository.requestApproval - the proved address, the check, this request's id) and the studio service, the
+   * one process with the key the owner registered on the VM, approves it within seconds (studio/vm-key.ts). Refused
+   * first, in Korean: customer pages off, no such page, a public promo draft (never this way - the admin screen's key
+   * form), a page not waiting for approval or with a request open, its preview past, no photo, and what the studio
+   * service last said of the key (quiet, none, blocked, no web function, another account's key). The same request again
+   * (a pass that stopped before its answer) is done.
+   */
+  private async studioApprove(req: CloudRequest): Promise<void> {
+    if (this.opts.studio?.customerPages !== true) throw new Refused(CUSTOMER_PAGES_APPROVE_OFF);
+    const drafts = new WebDraftRepository(this.db);
+    const row = await drafts.get(req.web_draft_id!);
+    if (!row) throw new Refused("사진 페이지가 없습니다 — 화면을 새로 고치세요");
+    if (row.approve_request_id === req.id) return;
+    if (row.audience !== "customer" || !(await drafts.linksOf(row.request_id)).length) throw new Refused(STUDIO_APPROVE_PUBLIC);
+    if (row.status === "released") throw new Refused("이미 배포된 사진 페이지입니다");
+    if (row.status === "approving" || (row.approve_request_id && !row.approve_request_done_at)) throw new Refused(STUDIO_APPROVE_OPEN);
+    if (row.status !== "ready" && row.status !== "approve_failed") throw new Refused(`승인할 수 있는 상태가 아닙니다 (${DRAFT_STATUS_TEXT[row.status]})`);
+    if (row.expire_time && Date.parse(row.expire_time) <= this.now().getTime()) throw new Refused(STUDIO_APPROVE_EXPIRED);
+    if (!pagePhotos(row.counts)) throw new Refused(NO_PHOTOS_REFUSED);
+    // the address the Firebase token proved (the web API's actor - with a "web:" in front should a later kit write one)
+    const email = req.actor.replace(/^web:/u, "").trim().toLowerCase();
+    const off = studioApproveOff(await readStudioKeyStatus(this.db), this.now(), email);
+    if (off) throw new Refused(off);
+    const r = await drafts.requestApproval(row.request_id, { by: email, screenRequest: req.id, at: this.now().toISOString() });
+    if (r === "open") throw new Refused(STUDIO_APPROVE_OPEN);
+    if (r === "not-ready") throw new Refused("승인할 수 있는 상태가 아닙니다 — 화면을 새로 고치세요");
+    this.log(`cloud-sync studio approve request=${row.request_id.slice(0, 12)} recorded (g9-crm-studio approves it)`);
+  }
+
+  /**
+   * 4-1 (kit 0.12.11, owner 2026-10-26 ④ "사진 카탈로그 참조 링크 > 전송 승인키 입력시 > 대화창 업로드 전송"): a released
+   * customer page gets its T11 [링크 보내기] draft by itself - for each customer it was requested for, through the same
+   * TEMPLATE_DRAFT path as the screen's (templateDraft: every gate as it is - T11 in use and of its version, a Telegram
+   * customer, Telegram sending on, the draft and marketing opt-outs, buyer-wide, the page link), by crm:auto, waiting in
+   * 발송 승인 (pending_approval - nothing is sent here). Once per page (crm_web_drafts.auto_link_*): a page that cannot
+   * have one is skipped quietly with the reason the card shows - [링크 보내기] then makes it by hand. AUTO_LINK_PER_PASS a
+   * pass, oldest release first; with the switch off (CRM_AUTO_LINK=off) the pages are marked skipped (AUTO_LINK_OFF). An
+   * unexpected error leaves the page for the next pass, three times. Logs: the page id's first 12 digits and the outcome.
+   */
+  private async autoLink(): Promise<void> {
+    const drafts = new WebDraftRepository(this.db);
+    const due = await drafts.autoLinkDue(AUTO_LINK_PER_PASS);
+    if (!due.length) return;
+    const t11 = (await new TemplateRepository(this.db).active()).find((t) => t.type_id === "T11") ?? null;
+    for (const page of due) {
+      try {
+        let made: string | null = null;
+        const why: string[] = [];
+        for (const cid of page.customers) {
+          if (this.opts.autoLink !== true) why.push(AUTO_LINK_OFF);
+          else if (!t11) why.push(AUTO_LINK_NO_T11);
+          else {
+            const customer = await this.crm.getCustomer(cid);
+            if (!customer) {
+              why.push("고객이 없습니다");
+              continue;
+            }
+            // the screen's rule for the composer's language: Korean for a Korean customer, else English
+            const lang: TemplateLang = customer.language.trim().toLowerCase() === "ko" ? "ko" : "en";
+            const req: CloudRequest = { schema_version: 1, id: autoLinkId(page.request_id, cid), kind: "TEMPLATE_DRAFT", actor: AUTO_ACTOR, customer_id: cid, type_id: t11.type_id, version: t11.version, lang, web_draft_id: page.request_id };
+            try {
+              await this.templateDraft(req, AUTO_ACTOR);
+              made ??= `draft-${req.id}`;
+            } catch (err) {
+              if (err instanceof Refused || err instanceof TemplateError || err instanceof DraftGateError || err instanceof BuyerLinkError) why.push(err.message);
+              else throw err;
+            }
+          }
+        }
+        await drafts.autoLinkDone(page.request_id, { dispatchId: made, reason: made ? null : (why[0] ?? "보낼 고객이 없습니다"), at: this.now().toISOString() });
+        this.linkTries.delete(page.request_id);
+        this.log(`cloud-sync auto link page=${page.request_id.slice(0, 12)} ${made ? "drafted" : "skipped"}`);
+      } catch (err) {
+        const name = (err as Error).name || "Error";
+        const n = (this.linkTries.get(page.request_id) ?? 0) + 1;
+        this.linkTries.set(page.request_id, n);
+        this.log(`cloud-sync auto link page=${page.request_id.slice(0, 12)} error=${name} attempt=${n}`);
+        if (n >= MAX_ATTEMPTS) {
+          this.linkTries.delete(page.request_id);
+          await drafts.autoLinkDone(page.request_id, { dispatchId: null, reason: `VM 오류 (${name}) — [링크 보내기]로 만드세요`, at: this.now().toISOString() });
+        }
+      }
+    }
   }
 
   /**

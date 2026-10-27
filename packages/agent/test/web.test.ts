@@ -26,18 +26,24 @@ import {
   SEND_NOW_WEB_ONLY,
   SHOWN_SHA_MISSING,
   STATE_FILES,
+  STUDIO_APPROVE_WEB_ONLY,
   SyncWake,
 } from "../src/cloud/bridge.js";
 import type { GcsObject, ObjectStore } from "../src/cloud/gcs.js";
 import { screenRequest } from "../src/cloud/screen-request.js";
-import { createWebApi, StateMirror, WEB_API_PORT, WEB_ROUTES } from "../src/cloud/web-api.js";
+import { createWebApi, PREVIEW_NONE, PREVIEW_ROLE_REFUSED, REAUTH_MINUTES_DEFAULT, reauthMinutesFromEnv, reauthText, StateMirror, WEB_API_PORT, WEB_ROUTES } from "../src/cloud/web-api.js";
 import { bearerToken, FirebaseTokenVerifier, jwksMaxAge, JwksCache, parseJwks, TokenError } from "../src/cloud/web-auth.js";
 import { main } from "../src/cli.js";
 import { TemplateRepository } from "../src/messages/templates.js";
 import { CrmRepository, type Db } from "../src/storage/index.js";
 import { SEND_CANCELLED } from "../src/v6/approvals.js";
-import { roleRefusal, webAccess, WebUserRepository, WEB_APPROVAL_REFUSED, WEB_NOT_REGISTERED, WEB_VIEWER_REFUSED } from "../src/storage/web-users.js";
+import { APPROVER_ONLY_KINDS, roleRefusal, webAccess, WebUserRepository, WEB_APPROVAL_REFUSED, WEB_NOT_REGISTERED, WEB_PAGE_APPROVAL_REFUSED, WEB_VIEWER_REFUSED } from "../src/storage/web-users.js";
+import { PLATE_CHECK_REQUIRED } from "../src/studio/settings.js";
 import { SEED_TG, seedCloud, seedTelegram } from "./helpers/cloud-seed.js";
+import { ApproveClient } from "../src/studio/approve.js";
+import { WebDraftFlow } from "../src/studio/flow.js";
+import { readStudioKeyStatus, STUDIO_KEY_QUIET, STUDIO_KEY_STATE, StudioApprovals } from "../src/studio/vm-key.js";
+import { Secret } from "../src/whatsapp/config.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -89,7 +95,8 @@ describe("Firebase ID tokens (web-auth.ts — the ERP auth.rs rules)", () => {
 
   it("takes a Google sign-in token of the project and gives the address in lower case", async () => {
     const { v } = make();
-    expect(await v.verify(token())).toEqual({ email: "owner@example.com", exp: NOW_S + 3570 });
+    // kit 0.12.11: and when the account last signed in with Google (auth_time - [사진 페이지 승인] wants a recent one)
+    expect(await v.verify(token())).toEqual({ email: "owner@example.com", exp: NOW_S + 3570, auth_time: NOW_S - 600 });
     // email_verified as the string "true" too (Firebase sends either)
     expect((await v.verify(token(claims({ email_verified: "true" })))).email).toBe("owner@example.com");
     // 60 s of leeway either side
@@ -242,6 +249,12 @@ describe("roles (storage/web-users.ts) and the bridge's check of web requests", 
     expect([roleRefusal("approver", "MESSAGE_DRAFT", true), roleRefusal("staff", "MESSAGE_DRAFT", true), roleRefusal("staff", "TEMPLATE_DRAFT", true), roleRefusal("viewer", "MESSAGE_DRAFT", true)])
       .toEqual([null, WEB_APPROVAL_REFUSED, WEB_APPROVAL_REFUSED, WEB_VIEWER_REFUSED]);
     expect([roleRefusal("approver", "DISPATCH_CANCEL"), roleRefusal("staff", "DISPATCH_CANCEL"), roleRefusal("viewer", "DISPATCH_CANCEL")]).toEqual([null, WEB_APPROVAL_REFUSED, WEB_VIEWER_REFUSED]);
+  });
+
+  it("kit 0.12.11: [사진 페이지 승인] (STUDIO_APPROVE) is the approvers' as the send approval is - staff get their own words, viewers nothing", () => {
+    expect(APPROVER_ONLY_KINDS.has("STUDIO_APPROVE")).toBe(true);
+    expect([roleRefusal("approver", "STUDIO_APPROVE"), roleRefusal("staff", "STUDIO_APPROVE"), roleRefusal("viewer", "STUDIO_APPROVE")]).toEqual([null, WEB_PAGE_APPROVAL_REFUSED, WEB_VIEWER_REFUSED]);
+    expect(WEB_PAGE_APPROVAL_REFUSED).toBe("사진 페이지 승인은 승인자만 할 수 있습니다");
   });
 
   it("checks a web request (via web) by the account's role and an Apps Script one by CRM_CLOUD_APPROVERS only", () => {
@@ -410,6 +423,30 @@ describe("the screen's request check (screen-request.ts) = Code.gs submitRequest
     expect(vmCheck.ok ? "ok" : vmCheck.error).toBe("ok");
   });
 
+  it("kit 0.12.11: STUDIO_APPROVE - Code.gs refuses it with the VM's words (the dedicated address's only); the web path takes a page id and the ticked plate check, nothing else, and the VM takes what it let through", () => {
+    const web = (input: unknown) => screenRequest(input, { actor: OWNER, kitVersion: "0.12.11", newId: () => ID, now: () => new Date("2026-10-26T00:00:00Z") });
+    const ok = { kind: "STUDIO_APPROVE", web_draft_id: "b".repeat(32), plate_checked: true };
+    expect(gs(ok)).toEqual({ ok: false, error: STUDIO_APPROVE_WEB_ONLY });
+    expect(gs({ kind: "STUDIO_APPROVE" })).toEqual({ ok: false, error: STUDIO_APPROVE_WEB_ONLY });
+    const r = web(ok);
+    expect(r).toEqual({ ok: true, request: { schema_version: 1, id: ID, kind: "STUDIO_APPROVE", actor: OWNER, at: "2026-10-26T00:00:00.000Z", gs_version: "web-0.12.11", via: "web", web_draft_id: "b".repeat(32), plate_checked: true } });
+    expect(checkRequest((r as { request: Record<string, unknown> }).request, ID, [OWNER], new Map())).toMatchObject({ ok: true, request: { kind: "STUDIO_APPROVE", web_draft_id: "b".repeat(32), plate_checked: true } });
+    // the same request without via web (Code.gs's path) is refused by the VM with the same words
+    const { via: _via, ...gsShape } = (r as { request: Record<string, unknown> }).request;
+    expect(checkRequest(gsShape, ID, [OWNER], new Map())).toEqual({ ok: false, error: STUDIO_APPROVE_WEB_ONLY });
+    for (const [input, error] of [
+      [{ ...ok, plate_checked: false }, PLATE_CHECK_REQUIRED],
+      [{ ...ok, plate_checked: "true" }, PLATE_CHECK_REQUIRED],
+      [{ kind: "STUDIO_APPROVE", web_draft_id: "b".repeat(32) }, PLATE_CHECK_REQUIRED],
+      [{ ...ok, web_draft_id: "B".repeat(32) }, "사진 페이지 번호가 올바르지 않습니다"],
+      [{ ...ok, web_draft_id: null }, "사진 페이지 번호가 올바르지 않습니다"],
+      [{ ...ok, approval_key: "x" }, "사진 페이지 승인에 넣을 수 없는 값입니다: approval_key"],
+      [{ ...ok, approver_email: OWNER }, "사진 페이지 승인에 넣을 수 없는 값입니다: approver_email"],
+    ] as const) {
+      expect([input, web(input)]).toEqual([input, { ok: false, error }]);
+    }
+  });
+
   it("kit 0.12.9: a deal without an inquiry and an edit of the 견적 are refused with the VM's words, on all three sides", () => {
     const web = (input: unknown) => screenRequest(input, { actor: OWNER, kitVersion: "0.12.9", newId: () => ID, now: () => new Date("2026-10-26T00:00:00Z") });
     for (const [input, error] of [
@@ -562,7 +599,7 @@ describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it
   });
 
   it("answers only POST /api/v1/<route> — no query, no encoded or nested path — and no-store everywhere", async () => {
-    expect(WEB_ROUTES).toEqual(["me", "state", "requests", "result", "test", "thumbs", "thumb-pack"]);
+    expect(WEB_ROUTES).toEqual(["me", "state", "requests", "result", "test", "thumbs", "thumb-pack", "preview"]);
     expect(WEB_API_PORT).toBe(8794);
     for (const p of ["/", "/api/v1/", "/api/v1/nope", "/api/v1/me?x=1", "/api/v1/me/", "/api/v1/%6de", "/api/v1/../v1/me", "/API/V1/me", "/api/v2/me", "/api/v1/me%2f"]) {
       const a = await call(base, p);
@@ -595,7 +632,7 @@ describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it
   });
 
   it("me: the account and its role", async () => {
-    expect((await call(base, "/api/v1/me")).json?.value).toEqual({ email: OWNER, role: "approver", role_name: "승인자", kit_version: "0.12.7", gs_version: "web-0.12.7" });
+    expect((await call(base, "/api/v1/me")).json?.value).toEqual({ email: OWNER, role: "approver", role_name: "승인자", kit_version: "0.12.7", gs_version: "web-0.12.7", reauth_minutes: 30 });
     expect((await call(base, "/api/v1/me", { token: asUser(STAFF) })).json?.value).toMatchObject({ email: STAFF, role: "staff" });
     expect((await call(base, "/api/v1/me", { token: asUser(VIEWER) })).json?.value).toMatchObject({ role: "viewer", role_name: "보기 전용" });
   });
@@ -807,6 +844,128 @@ async function seedIds(db: Db): Promise<{ inbound: string }> {
   return { inbound: r.rows[0]!.message_id };
 }
 
+describe("the web API's [사진 페이지 승인] (kit 0.12.11): a recent Google sign-in for STUDIO_APPROVE, approvers only, the preview page from the database", () => {
+  let db: Db;
+  let server: Server;
+  let base: string;
+  let store: MemStore;
+  const logs: string[] = [];
+  const NOW_MS = NOW_S * 1000;
+  const RID = "0123456789abcdef0123456789abcdef";
+  const PREVIEW = "https://g9-pages-test--c-x1.web.app/p/0123456789ab/";
+  /** A token of `email` that signed in with Google `ago` seconds ago. */
+  const signedIn = (ago: number, email = OWNER) => token(claims({ email, sub: `uid-${email}`, auth_time: NOW_S - ago }));
+  async function serve(reauthMinutes?: number): Promise<void> {
+    const verifier = new FirebaseTokenVerifier(PROJECT, new JwksCache({ fetch: fakeJwks().fetch }), () => NOW_S);
+    server = createServer(
+      createWebApi({
+        verifier, db, approvers: [OWNER], store, mirror: new StateMirror(store), wake: () => {}, kitVersion: "0.12.11", bucket: "g9-crm-data-test", log: (l) => logs.push(l),
+        slowMsPerFailure: 0, now: () => new Date(NOW_MS), ...(reauthMinutes !== undefined ? { reauthMinutes } : {}),
+      }),
+    );
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+  /** A web draft: a customer page waiting for approval unless `o` says otherwise. */
+  async function draft(rid: string, o: { status?: string; audience?: "customer" | "public"; link?: boolean; expire?: string } = {}): Promise<void> {
+    await db.query(
+      `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, draft_id, preview_url, version_name, config_version, expire_time, counts, audience, preview_page_url, created_at, updated_at)
+       VALUES ($1, 'g9-pages-test', 'manual', '{}', 'x', $2, 'p1', 'https://g9-pages-test--c-x1.web.app', 'v1', 3, $3, '{"photos": 4}', $4, $5, now(), now())`,
+      [rid, o.status ?? "ready", o.expire ?? new Date(NOW_MS + 86_400_000).toISOString(), o.audience ?? "customer", (o.audience ?? "customer") === "customer" ? PREVIEW : null],
+    );
+    if (o.link !== false) await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'C1', 'test')", [rid]);
+  }
+
+  beforeAll(async () => {
+    db = await openTestDb();
+  });
+  afterAll(async () => {
+    await db?.close();
+  });
+  beforeEach(async () => {
+    await resetTestDb(db);
+    await seedCloud(db);
+    await new WebUserRepository(db).add(STAFF, "staff", "2026-10-25T00:00:00Z");
+    await new WebUserRepository(db).add(VIEWER, "viewer", "2026-10-25T00:00:00Z");
+    store = new MemStore();
+    logs.length = 0;
+    await serve();
+  });
+  afterEach(async () => {
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  it("STUDIO_APPROVE from a sign-in older than 30 minutes is 401 reauth before anything is written; a recent one goes into the bucket; staff and viewers are refused first; other requests do not care", async () => {
+    const req = { kind: "STUDIO_APPROVE", web_draft_id: RID, plate_checked: true };
+    expect((await call(base, "/api/v1/me")).json?.value).toMatchObject({ reauth_minutes: REAUTH_MINUTES_DEFAULT });
+    const old = await call(base, "/api/v1/requests", { token: signedIn(31 * 60), body: { req } });
+    expect([old.status, old.json?.error]).toEqual([401, { code: "reauth", message: reauthText(30) }]);
+    expect(reauthText(30)).toBe("사진 페이지 승인은 최근 30분 안에 Google 계정으로 로그인한 승인자만 합니다 — 다시 로그인하세요");
+    expect(store.writes).toEqual([]);
+    // the same account, other requests: as before
+    const note = await call(base, "/api/v1/requests", { token: signedIn(31 * 60), body: { req: { kind: "CUSTOMER_NOTE", customer_id: "C1", note: "hi" } } });
+    expect(note.status).toBe(200);
+    // staff · viewer: their role's words, whatever the sign-in
+    for (const [who, error] of [[STAFF, WEB_PAGE_APPROVAL_REFUSED], [VIEWER, WEB_VIEWER_REFUSED]] as const) {
+      for (const ago of [60, 31 * 60]) {
+        const r = await call(base, "/api/v1/requests", { token: signedIn(ago, who), body: { req } });
+        expect([who, ago, r.status, r.json?.error?.message]).toEqual([who, ago, 403, error]);
+      }
+    }
+    // the request's own check first (400), then the sign-in
+    const unticked = await call(base, "/api/v1/requests", { token: signedIn(31 * 60), body: { req: { ...req, plate_checked: false } } });
+    expect([unticked.status, unticked.json?.error?.message]).toEqual([400, PLATE_CHECK_REQUIRED]);
+    const n = store.writes.length;
+    const fresh = await call(base, "/api/v1/requests", { token: signedIn(29 * 60), body: { req } });
+    expect(fresh.status).toBe(200);
+    expect(store.writes.length).toBe(n + 1);
+    expect(store.json(`requests/${fresh.json?.value}.json`)).toMatchObject({ kind: "STUDIO_APPROVE", actor: OWNER, via: "web", web_draft_id: RID, plate_checked: true });
+    // CRM_WEB_REAUTH_MINUTES: 5-240, 30 when unset
+    await new Promise<void>((r) => server.close(() => r()));
+    await serve(10);
+    const ten = await call(base, "/api/v1/requests", { token: signedIn(11 * 60), body: { req } });
+    expect([ten.status, ten.json?.error]).toEqual([401, { code: "reauth", message: reauthText(10) }]);
+    expect((await call(base, "/api/v1/me")).json?.value).toMatchObject({ reauth_minutes: 10 });
+    expect([reauthMinutesFromEnv({}), reauthMinutesFromEnv({ CRM_WEB_REAUTH_MINUTES: " 15 " }), reauthMinutesFromEnv({ CRM_WEB_REAUTH_MINUTES: "240" })]).toEqual([30, 15, 240]);
+    for (const bad of ["4", "241", "1.5", "soon"]) expect(() => reauthMinutesFromEnv({ CRM_WEB_REAUTH_MINUTES: bad }), bad).toThrow(/^invalid CRM_WEB_REAUTH_MINUTES/u);
+    // the log: route, status, reason - never the account
+    expect(logs.join("\n")).not.toContain(OWNER);
+  });
+
+  it("preview: an approver gets a customer page's preview from the database - nobody else, nothing for a page not waiting, a public draft or a preview past; never written to the bucket or a log", async () => {
+    await draft(RID);
+    const ok = await call(base, "/api/v1/preview", { body: { web_draft_id: RID } });
+    expect([ok.status, ok.json?.value]).toEqual([200, { url: PREVIEW, expires_at: new Date(NOW_MS + 86_400_000).toISOString() }]);
+    for (const [who, error] of [[STAFF, PREVIEW_ROLE_REFUSED], [VIEWER, PREVIEW_ROLE_REFUSED]] as const) {
+      const r = await call(base, "/api/v1/preview", { token: asUser(who), body: { web_draft_id: RID } });
+      expect([who, r.status, r.json?.error]).toEqual([who, 403, { code: "role", message: error }]);
+    }
+    for (const bad of [undefined, "", RID.toUpperCase(), `${RID}0`, 12]) {
+      const r = await call(base, "/api/v1/preview", { body: { web_draft_id: bad } });
+      expect([bad, r.status, r.json?.error?.code]).toEqual([bad, 400, "bad_request"]);
+    }
+    const none = async (rid: string) => {
+      const r = await call(base, "/api/v1/preview", { body: { web_draft_id: rid } });
+      expect([rid, r.status, r.json?.error]).toEqual([rid, 404, { code: "no_preview", message: PREVIEW_NONE }]);
+    };
+    await none("f".repeat(32));
+    await draft("1".repeat(32), { status: "released" });
+    await none("1".repeat(32));
+    await draft("2".repeat(32), { audience: "public", link: false });
+    await none("2".repeat(32));
+    await draft("3".repeat(32), { link: false });
+    await none("3".repeat(32));
+    await draft("4".repeat(32), { expire: new Date(NOW_MS - 1000).toISOString() });
+    await none("4".repeat(32));
+    // approving / approve_failed: still there to look at
+    await draft("5".repeat(32), { status: "approve_failed" });
+    expect((await call(base, "/api/v1/preview", { body: { web_draft_id: "5".repeat(32) } })).status).toBe(200);
+    expect(store.writes).toEqual([]);
+    expect(logs.join("\n")).not.toContain("g9-pages-test--c-x1");
+  });
+  const asUser = (email: string) => token(claims({ email, sub: `uid-${email}` }));
+});
+
 describe("the loop's wake (SyncWake)", () => {
   it("ends a wait early when woken, also for a wake that came during the pass, never under the minimum", async () => {
     const w = new SyncWake();
@@ -946,7 +1105,10 @@ const FAKE_AUTH = `/* g9-fake-google */
     signIn: function () { f.signedIn = true; try { sessionStorage.removeItem('fakeOut'); } catch (e) {} return Promise.resolve(); },
     signOut: function () { f.signedIn = false; try { sessionStorage.setItem('fakeOut', '1'); } catch (e) {} return Promise.resolve(); },
     token: function () { return Promise.resolve(f.signedIn ? f.token : null); },
-    email: function () { return f.signedIn ? f.email : null; }
+    email: function () { return f.signedIn ? f.email : null; },
+    // kit 0.12.11: Google's sign-in again (the fresh token from then on) and how long ago the account signed in
+    reauth: function () { f.reauths = (f.reauths || 0) + 1; if (f.freshToken) f.token = f.freshToken; f.ago = 0; return Promise.resolve(); },
+    signedInAgo: function () { return Promise.resolve(typeof f.ago === 'number' ? f.ago : null); }
   };
 })();`;
 
@@ -1014,7 +1176,7 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
     await new Promise<void>((r) => site.close(() => r()));
   });
 
-  async function open(email: string, signedIn = false) {
+  async function open(email: string, signedIn = false, fake: Record<string, unknown> = {}) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     const problems: string[] = [];
     page.on("console", (m: any) => {
@@ -1026,7 +1188,7 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
       w.__fake = f;
       w.G9_POLL_MS = 150;
       w.G9_REFRESH_MS = 60_000;
-    }, { email, token: token(claims({ email, sub: `uid-${email}` })), signedIn });
+    }, { email, token: token(claims({ email, sub: `uid-${email}` })), signedIn, ...fake });
     await page.goto(base);
     return { page, problems };
   }
@@ -1197,4 +1359,102 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
       await page.close();
     }
   });
+  it("kit 0.12.11 [사진 페이지 승인]: an approver at the dedicated address opens the preview (new tab), ticks the plate check and approves - signed in again when the VM asks (401 reauth) - '승인 중', g9-crm-studio releases it with the VM's key, '배포됨' and the automatic link draft; staff see none of it", async () => {
+    const RID = "0123456789abcdef0123456789abcdef";
+    const PREVIEW = "https://g9-pages-test--c-x1.web.app/p/0123456789ab/";
+    const KEY = "studio key for the e2e test";
+    const now = () => new Date("2026-10-11T02:00:00Z");
+    await seedTelegram(db);
+    await new TemplateRepository(db).seed("2026-10-10T00:00:00Z");
+    await new TemplateRepository(db).approve("all", "Owner Test", "2026-10-10T01:00:00Z");
+    await db.query(
+      `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, draft_id, preview_url, version_name, config_version, expire_time, counts, audience, page_id, page_url, preview_page_url, created_at, updated_at, request_sent_at)
+       VALUES ($1, 'g9-pages-test', 'manual', '{"stockIds":["AB123456"]}', 'x', 'ready', 'p1', 'https://g9-pages-test--c-x1.web.app', 'sites/g9-pages-test/versions/v1', 3, '2099-01-01T00:00:00Z',
+               '{"vehicles": 1, "photos": 7}', 'customer', '0123456789ab', 'https://g9-pages-test.web.app/p/0123456789ab/', $2, '2026-10-11T01:00:00Z', '2026-10-11T01:30:00Z', '2026-10-11T01:00:00Z')`,
+      [RID, PREVIEW],
+    );
+    await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, $2, 'test')", [RID, SEED_TG.customer_id]);
+    // g9-crm-studio: the VM's key and a stand-in crmApproveDraft
+    const calls: Array<Record<string, unknown>> = [];
+    const fetch = (async (_u: string, init: RequestInit) => {
+      const b = JSON.parse(String(init.body)) as Record<string, unknown>;
+      calls.push(b);
+      return new Response(JSON.stringify({ ok: true, liveUrl: "https://g9-pages-test.web.app/p/0123456789ab/", releaseName: "sites/g9-pages-test/channels/live/releases/r1", posts: [], audience: "customer", expiresAt: "2026-10-26T00:00:00.000Z" }), { status: 200 });
+    }) as unknown as typeof globalThis.fetch;
+    const studioFlow = new WebDraftFlow(db, { publisher: null, publisherOff: null, approver: new ApproveClient({ baseUrl: "https://fn.example", secret: new Secret("s".repeat(40)), fetch }), customerPages: true, now, log: () => {} });
+    const approvals = new StudioApprovals(studioFlow, { key: { email: OWNER, key: new Secret(KEY), setAt: 1_793_000_000 }, now, log: () => {} });
+    await approvals.publish(true);
+    // the cloud-sync bridge with customer pages on, Telegram sending on and the automatic link drafts
+    bridge = new CloudBridge(db, {
+      store, approvers: [OWNER], mirror, now, log: () => {}, telegramSend: true, autoLink: true,
+      studio: new WebDraftFlow(db, { publisher: null, publisherOff: null, approver: null, customerPages: true, now, log: () => {} }),
+    });
+    await bridge.runOnce();
+
+    // staff: the page, no approval controls
+    const s = await open(STAFF, true);
+    await s.page.waitForSelector("#rolePill");
+    await s.page.click('nav button[data-tab="chat"]');
+    await s.page.click(`button.contact[data-customer="${SEED_TG.customer_id}"]`);
+    await s.page.locator(`aside.info li[data-page="${RID}"]`).waitFor();
+    expect(await s.page.locator("[data-page-approve], [data-plate-check]").count()).toBe(0);
+    await s.page.close();
+
+    // the approver, signed in long ago (an old token; signedInAgo unknown, so the VM's 401 reauth asks for the new sign-in)
+    const old = token(claims({ email: OWNER, sub: `uid-${OWNER}`, auth_time: Math.floor(Date.now() / 1000) - 3600 }));
+    const { page, problems } = await open(OWNER, true, { token: old, freshToken: token(claims({ email: OWNER, sub: `uid-${OWNER}`, auth_time: NOW_S - 60 })) });
+    await page.context().route("https://g9-pages-test--c-x1.web.app/**", (r: any) => r.fulfill({ status: 200, contentType: "text/html", body: "<title>preview</title>" }));
+    await page.waitForSelector("#rolePill");
+    await page.click('nav button[data-tab="chat"]');
+    await page.click(`button.contact[data-customer="${SEED_TG.customer_id}"]`);
+    const row = page.locator(`aside.info li[data-page="${RID}"]`);
+    const box = row.locator("[data-page-approve]");
+    await box.waitFor();
+    expect(await row.locator("[data-page-status]").textContent()).toBe("시안 준비 — 승인 대기");
+    expect(await box.locator("label").textContent()).toBe("번호판 · VIN 라벨을 확인했습니다 (가림은 선택 — 2026-10-19 결정)");
+    const go = box.locator('[data-act="page-approve"]');
+    expect(await go.isDisabled()).toBe(true);
+    // [미리보기 열기]: the VM's preview route, a new tab without an opener; the address in this page's memory only
+    const [tab] = await Promise.all([page.context().waitForEvent("page"), box.locator('[data-act="page-preview"]').click()]);
+    await tab.waitForLoadState();
+    expect(tab.url()).toBe(PREVIEW);
+    expect(await tab.evaluate(() => window.opener)).toBeNull();
+    await tab.close();
+    await box.locator("[data-page-preview-link]").waitFor();
+    expect(await box.locator("[data-page-preview-link]").getAttribute("rel")).toBe("noopener noreferrer");
+    // tick, approve: 401 reauth -> signed in again -> the same request once more
+    await box.locator("[data-plate-check]").check();
+    expect(await go.isDisabled()).toBe(false);
+    await go.click();
+    await box.locator(".status.ok").waitFor({ timeout: 15_000 });
+    expect(await page.evaluate(() => (window as unknown as { __fake: { reauths?: number } }).__fake.reauths)).toBe(1);
+    const reqs = [...store.objects.keys()].filter((n) => /^requests\/[0-9a-f]{32}\.json$/.test(n)).map((n) => store.json(n)!);
+    expect(reqs.filter((r) => r.kind === "STUDIO_APPROVE")).toEqual([expect.objectContaining({ kind: "STUDIO_APPROVE", actor: OWNER, via: "web", web_draft_id: RID, plate_checked: true })]);
+    await page.click("#refresh");
+    await row.locator('[data-page-status]', { hasText: "승인 중" }).waitFor();
+    expect(await box.locator("[data-page-approve-why]").textContent()).toBe("승인 중 — VM 이 STUDIO 승인키로 배포하고 있습니다 (곧 '배포됨')");
+    // g9-crm-studio quiet meanwhile (its last word over 3 minutes old): the open request says why it waits
+    const st = await readStudioKeyStatus(db);
+    await new CrmRepository(db).putState(STUDIO_KEY_STATE, { ...st, checked_at: "2026-10-11T01:50:00.000Z" });
+    await bridge.runOnce();
+    await page.click("#refresh");
+    await box.locator(".note.bad[data-page-approve-why]").waitFor();
+    expect(await box.locator("[data-page-approve-why]").textContent()).toBe(`승인 요청을 받았지만 VM 이 지금 승인하지 못합니다(30분 안에 안 되면 닫힘 — 다시 누르세요): ${STUDIO_KEY_QUIET}`);
+    // g9-crm-studio's pass, then the bridge's: released, and the T11 link draft waiting in 발송 승인
+    expect(await approvals.pass()).toEqual({ approved: 1, failed: 0, waiting: 0 });
+    expect(calls).toEqual([expect.objectContaining({ approverEmail: OWNER, approvalKey: KEY, plateChecked: true, requestId: RID })]);
+    await bridge.runOnce();
+    await page.click("#refresh");
+    await row.locator('[data-page-status]', { hasText: "배포됨" }).waitFor();
+    expect(await row.locator("[data-page-approve]").count()).toBe(0);
+    expect(await row.locator("[data-page-auto-link]").textContent()).toBe("링크 초안이 발송 승인에 있습니다 (배포 뒤 자동) — 발송 승인에서 승인하면 보냅니다");
+    expect(await row.locator('[data-act="page-send"]').isDisabled()).toBe(true);
+    // never the key, the preview or the approver's account in the bucket
+    const all = [...store.objects.values()].map((o) => o.text).join("\n");
+    expect(all).not.toContain(KEY);
+    expect(all).not.toContain("g9-pages-test--c-x1");
+    // the one 401 (reauth) the browser notes in its console, nothing else
+    expect(problems).toEqual(["Failed to load resource: the server responded with a status of 401 (Unauthorized)"]);
+    await page.close();
+  }, 60_000);
 });

@@ -33,7 +33,7 @@ import {
 import { BL_NO_RE, ERP_VARIABLES, MANUAL_VARIABLES, MAX_ERP_ROWS, ROW_CONDITIONS, TEMPLATE_ID_RE, TEMPLATE_LANGS, TemplateRepository, VARIABLES } from "../src/messages/templates.js";
 import { hasInvisible, WEB_PAGE_DAYS } from "../src/messages/gates.js";
 import { FAILURE_STAGES, MARK_REF_RE, MARK_SET_MAX, parseCrmInbound, STUDIO_REQUEST_ID_RE } from "../src/studio/contract.js";
-import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT } from "../src/studio/settings.js";
+import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT, PLATE_CHECK_LABEL } from "../src/studio/settings.js";
 import { WEB_PAGE_STEPS, type CloudTemplate, type CloudTemplates, type CloudWebPage, type CloudWebPages } from "../src/cloud/templates.js";
 // kit 0.12.5: state/marks.json (AAA 추적) as the VM writes it
 import type { CloudMarkCar, CloudMarkInquiry, CloudMarks, CloudTrackEvent } from "../src/cloud/marks.js";
@@ -762,7 +762,9 @@ function webPagesFile(now = FIXTURE_NOW): ScreenWebPages {
   const page = (request_id: string, status: CloudWebPage["status"], minAgo: number, over: Partial<ScreenWebPage> = {}): ScreenWebPage => ({
     request_id, status, created_at: at(minAgo), updated_at: at(minAgo), steps: [{ type: "draft.request", at: at(minAgo) }], quiet_after: null, dispatches: [],
     released_at: null, live_url: null, vehicles: null, photos: null, dropped: null, failure: null, customers: ["cus-4"], sent_to: [], sendable: false, unsendable: null,
-    audience: "public", page_url: null, expires_at: null, remove_at: null, removed_at: null, keep_days: null, ...over,
+    audience: "public", page_url: null, expires_at: null, remove_at: null, removed_at: null, keep_days: null,
+    // kit 0.12.11: no [사진 페이지 승인] request open, no automatic T11 link draft, no link draft waiting in 발송 승인
+    approve_requested_at: null, approve_error: null, auto_link: null, link_pending: [], ...over,
   });
   // the chain as the VM's history holds it (kit 0.12.2): CRM's request, then STUDIO's answers
   const chain = (...steps: Array<[CloudWebPage["steps"][number]["type"], number]>) => steps.map(([type, minAgo]) => ({ type, at: at(minAgo) }));
@@ -771,6 +773,8 @@ function webPagesFile(now = FIXTURE_NOW): ScreenWebPages {
     generated_at: at(1),
     // a VM with customer pages on (sudo g9crm studio pages on); the kit's default (off) has its own test
     customer_pages: true,
+    // kit 0.12.11: the dedicated address's [사진 페이지 승인] can go (the STUDIO 승인키 registered on the VM) - this screen has none
+    studio_approve: { available: true, off: null, key: "registered" },
     pages: [
       page(PAGE_LIVE, "released", 1500, { released_at: at(1440), live_url: PAGE_URL, vehicles: 3, photos: 24, dropped: 2, sent_to: [], sendable: true }),
       page(PAGE_READY, "ready", 60, { vehicles: 2, photos: 16, dropped: 0, updated_at: at(31), steps: chain(["draft.request", 60], ["draft.started", 59], ["data.received", 52], ["draft.ready", 31]) }),
@@ -1022,7 +1026,7 @@ describe("Apps Script manifest and files", () => {
     expect(plain(ctx.MESSAGE_LABELS)).toEqual([...MESSAGE_LABELS]);
     expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "MESSAGE_STAGE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT",
       "BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK", "TEMPLATE_DRAFT", "STUDIO_REQUEST", "STUDIO_PHOTOS",
-      "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS", "DISPATCH_CANCEL"]);
+      "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS", "DISPATCH_CANCEL", "STUDIO_APPROVE"]);
     // kit 0.12.6 review: the old-screen refusal of DEAL_STAGE · DEAL_CREATE is the VM's, word for word
     expect(ctx.STAGE_TABLE_OLD).toBe(STAGE_TABLE_OLD);
     // kit 0.12.9: a deal from an inquiry only, the 견적 from the ERP - the VM's refusals, word for word, and the screen's
@@ -1821,8 +1825,9 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     // the VM side (build spec Part A · Part C) adds STUDIO_THUMBS · STUDIO_PICKS, photo_picks.json and the texts in the same kit;
     // kit 0.12.5 appends MARK_SET · MARK_CLEAR · MARK_LIST and marks.json on both sides
     expect(plain(gs.REQUEST_KINDS)).toEqual([...REQUEST_KINDS]);
-    // kit 0.12.11 appends DISPATCH_CANCEL ([보내기 취소]) on both sides
-    expect(plain(gs.REQUEST_KINDS).slice(-7)).toEqual(["MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS", "DISPATCH_CANCEL"]);
+    // kit 0.12.11 appends DISPATCH_CANCEL ([보내기 취소]) and STUDIO_APPROVE ([사진 페이지 승인] - known on both sides, refused by
+    // Code.gs: the dedicated address's only)
+    expect(plain(gs.REQUEST_KINDS).slice(-8)).toEqual(["MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS", "DISPATCH_CANCEL", "STUDIO_APPROVE"]);
     expect(plain(gs.STATE_FILES)).toEqual({ ...STATE_FILES });
     expect(STATE_FILES.marks).toBe("state/marks.json");
     expect(CUSTOMER_PAGES_OFF_TEXT).toBe(PAGES_OFF);
@@ -4696,7 +4701,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await mine(PAGE_FAILED).locator("[data-page-failure]").textContent()).toBe(`실패 단계 수집기 자료 · 코드 <img src=x onerror="window.__xss=9">`);
       expect(await mine(PAGE_FAILED).locator("[data-page-next]").textContent()).toBe("차량 제시에서 다시 요청하세요");
       expect(await mine(PAGE_FAILED).locator("[data-page-steps] li").allTextContents()).toEqual(["10-11 10:00CRM 요청", "10-11 10:01STUDIO 시안 생성 시작", "10-11 10:20STUDIO 시안 실패"]);
-      expect(await mine(PAGE_READY).locator("[data-page-next]").textContent()).toBe("VM 관리 화면(웹 시안)에서 승인키로 승인하면 배포됩니다");
+      expect(await mine(PAGE_READY).locator("[data-page-next]").textContent()).toBe("전용 주소(g9-crm.web.app)의 [사진 페이지 승인] 또는 VM 관리 화면 [웹 시안]에서 승인하면 배포됩니다");
       expect(await mine(PAGE_READY).locator("[data-page-steps] li").last().textContent()).toBe("10-11 11:29STUDIO 시안 생성 완료");
       expect(await mine(PAGE_READY).locator("[data-page-quiet]").count()).toBe(0);
       // customer pages off on the VM (the kit's default): the admin page will not approve a customer's draft - the next step says so
@@ -6434,6 +6439,66 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       gcs.put("state/web_pages.json", { ...st.web_pages, customer_pages: false, pages: [] });
       await refreshed(page);
       expect(await info.locator('[data-pages="none"]').textContent()).toBe(NO_PAGES_OFF);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.11 사진 페이지 on the Apps Script screen: no [사진 페이지 승인] (the dedicated address's - the next step names both ways), '승인 중' while the dedicated address's request is open, why the last one did not go nowhere here; the automatic T11 link draft (4-1) and a link draft waiting in 발송 승인 - [링크 보내기] makes no second one", async () => {
+    const st = kit012State();
+    const at = (min: number) => new Date(FIXTURE_NOW.getTime() + min * 60_000).toISOString();
+    const base = st.web_pages!.pages.find((p) => p.request_id === PAGE_LIVE)!;
+    const cust = (request_id: string, id12: string, over: Partial<ScreenWebPage>): ScreenWebPage => ({
+      ...base, request_id, audience: "customer", live_url: null, page_url: `https://g9-pages.web.app/p/${id12}/`, released_at: at(-60), created_at: at(-90), updated_at: at(-60), sendable: true, unsendable: null, sent_to: [],
+      expires_at: at(7 * 1440), ...over,
+    });
+    const READY = "d123456789abcdef0123456789abcdef";
+    const ASKED = "e123456789abcdef0123456789abcdef";
+    const AUTO = "f123456789abcdef0123456789abcdef";
+    const HAND = "a223456789abcdef0123456789abcdef";
+    const SKIP = "b223456789abcdef0123456789abcdef";
+    st.web_pages = { ...st.web_pages!, pages: [
+      cust(READY, "d12345678900", { status: "ready", released_at: null, sendable: false, vehicles: 2, photos: 9 }),
+      cust(ASKED, "e12345678900", { status: "ready", released_at: null, sendable: false, vehicles: 1, photos: 4, approve_requested_at: at(-1), created_at: at(-80) }),
+      cust(AUTO, "f12345678900", { auto_link: { state: "drafted", reason: null }, link_pending: ["cus-4"], created_at: at(-70) }),
+      cust(HAND, "a22345678900", { auto_link: { state: "skipped", reason: "배포 뒤 자동 링크 초안이 꺼져 있습니다 — [링크 보내기]로 만드세요 (켜기: sudo g9crm studio pages link on)" }, link_pending: ["cus-4"], created_at: at(-75) }),
+      cust(SKIP, "b22345678900", { auto_link: { state: "skipped", reason: "수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다" }, created_at: at(-85) }),
+    ] };
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      const info = page.locator("aside.info");
+      const row = (id: string) => info.locator(`li[data-page="${id}"]`);
+      await row(READY).waitFor();
+      // the Apps Script screen: nothing to approve with - the VM admin page or the dedicated address
+      expect(await info.locator("[data-page-approve], [data-act=\"page-approve\"], [data-act=\"page-preview\"], [data-plate-check]").count()).toBe(0);
+      expect(await row(READY).locator("[data-page-status]").textContent()).toBe("시안 준비 — 승인 대기");
+      expect(await row(READY).locator("[data-page-next]").textContent()).toBe("전용 주소(g9-crm.web.app)의 [사진 페이지 승인] 또는 VM 관리 화면 [웹 시안]에서 승인하면 배포됩니다");
+      // the dedicated address's request open: '승인 중' for everyone
+      expect(await row(ASKED).locator("[data-page-status]").textContent()).toBe("승인 중");
+      // released: the automatic link draft waiting in 발송 승인 - no second one from here
+      expect(await row(AUTO).locator("[data-page-auto-link]").textContent()).toBe("링크 초안이 발송 승인에 있습니다 (배포 뒤 자동) — 발송 승인에서 승인하면 보냅니다");
+      expect(await row(AUTO).locator('[data-act="page-send"]').isDisabled()).toBe(true);
+      expect(await row(AUTO).locator('[data-act="page-send"]').getAttribute("title")).toBe("링크 초안이 발송 승인에 있습니다");
+      // one made with [링크 보내기] (the switch was off): the same
+      expect(await row(HAND).locator("[data-page-link-pending]").textContent()).toBe("링크 초안이 발송 승인에 있습니다 — 발송 승인에서 승인하면 보냅니다");
+      expect(await row(HAND).locator("[data-page-auto-link]").count()).toBe(0);
+      expect(await row(HAND).locator('[data-act="page-send"]').isDisabled()).toBe(true);
+      // skipped: why, and [링크 보내기] makes it by hand
+      expect(await row(SKIP).locator("[data-page-auto-link]").textContent()).toBe("자동 링크 초안 없음 — 수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다");
+      expect(await row(SKIP).locator('[data-act="page-send"]').isDisabled()).toBe(false);
+      // the draft approved and sent: neither line any more
+      gcs.put("state/web_pages.json", { ...st.web_pages, pages: st.web_pages.pages.map((p) => (p.request_id === AUTO ? { ...p, link_pending: [], sent_to: ["cus-4"] } : p.request_id === SKIP ? { ...p, sent_to: ["cus-4"] } : p)) });
+      await refreshed(page);
+      expect(await row(AUTO).locator("[data-page-auto-link]").textContent()).toBe("배포 뒤 링크 초안을 자동으로 만들었습니다");
+      expect(await row(AUTO).locator('[data-act="page-send"]').isDisabled()).toBe(false);
+      expect(await row(SKIP).locator("[data-page-auto-link]").count()).toBe(0);
+      // the plate box's words are the admin page's (studio/settings.ts PLATE_CHECK_LABEL)
+      expect(INDEX).toContain(`var PLATE_LABEL = '${PLATE_CHECK_LABEL}';`);
+      expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
       expect(problems).toEqual([]);
     } finally {
       await page.close();

@@ -13,6 +13,8 @@
  *   state/templates.json   사용 중인 정형 문구(키트 0.12.0): 유형 · 판 · 목적 · 언어(ko · en) · 본문 · 변수 사양 — 개인정보 없음
  *   state/web_pages.json   고객에게 이어진 STUDIO 사진 페이지(키트 0.12.0, 최근 30일 · 아직 보관 중인 고객 페이지는 그 뒤에도): 상태 · 주소 · 차량 ·
  *                          사진 수 · 보낼 수 없는 이유(unsendable — remove_due 는 지울 차례지만 아직 열림) — 승인키 · 승인자 · 미리보기 주소 없음
+ *                          · 키트 0.12.11: 전용 주소의 [사진 페이지 승인] 가능 여부(studio_approve — VM 승인키 상태: 등록됨 · 없음 · 막힘) ·
+ *                          페이지마다 승인 중(approve_requested_at) · 안 된 이유 · 자동 링크 초안(auto_link) · 발송 승인에 있는 링크 초안(link_pending)
  *   state/photo_info.json  사진 정보(키트 0.12.3, 최근 60분 · 50건): 화면이 물은 차량(VIS)마다 수집기의 답(photos.ready) — 경매장 사진 수 ·
  *                          추출 여부 · G9 촬영 수 · 페이지에 들어갈 사진 수 · 넣을 수 없는 이유. available = VM 이 수집기에 물을 수 있음(MQ /studio)
  *                          — 사진 주소 · 파일 이름 · 번호판 · VIN 없음. 키트 0.12.4: thumbs{available, off}(이 VM 이 썸네일을 받을 수 있는지) ·
@@ -70,12 +72,18 @@ var REQUEST_KINDS = ['DISPATCH_APPROVE', 'DISPATCH_REJECT', 'MESSAGE_RELABEL', '
   'DEAL_CREATE', 'DEAL_STAGE', 'DEAL_EDIT', 'CUSTOMER_NOTE', 'MESSAGE_DRAFT',
   'BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK',
   'TEMPLATE_DRAFT', 'STUDIO_REQUEST', 'STUDIO_PHOTOS', 'STUDIO_THUMBS', 'STUDIO_PICKS', 'MARK_SET', 'MARK_CLEAR', 'MARK_LIST',
-  'INQUIRY_SEARCH', 'PROPOSAL_DRAFT', 'SEARCH_THUMBS', 'DISPATCH_CANCEL'];
+  'INQUIRY_SEARCH', 'PROPOSAL_DRAFT', 'SEARCH_THUMBS', 'DISPATCH_CANCEL', 'STUDIO_APPROVE'];
 /**
  * [보내기](키트 0.12.11 — send_now: 초안과 승인을 한 번에)는 전용 주소에서만 — 이 화면의 요청은 actor 가 인증이 아니라서 받지 않음
- * (packages/agent/src/cloud/screen-request.ts 와 다른 단 하나의 점)
+ * (packages/agent/src/cloud/screen-request.ts 와 다른 점 — [사진 페이지 승인]과 함께 둘)
  */
 var SEND_NOW_WEB_ONLY = '바로 보내기는 전용 주소(g9-crm.web.app)에서만 — 이 화면은 [승인 요청] → [승인]';
+/**
+ * [사진 페이지 승인](STUDIO_APPROVE, 키트 0.12.11): 전용 주소(g9-crm.web.app — Google 로그인 · 승인자 · 최근 30분 안 로그인)에서만.
+ * 이 화면의 계정(actor)은 화면이 적는 값이라 VM 에 있는 STUDIO 승인키로 배포하는 근거가 되지 못함 — 여기서는 받지 않고 VM 관리 화면 [웹 시안]
+ * (VM 도 같은 문구로 거절 — cloud/bridge.ts STUDIO_APPROVE_WEB_ONLY)
+ */
+var STUDIO_APPROVE_WEB_ONLY = '사진 페이지 승인은 전용 주소(g9-crm.web.app)에서만 — 이 화면은 VM 관리 화면 [웹 시안]';
 /** 바이어 · ERP 요청(키트 0.10.0) — 필드 검사는 buyerRequest_ */
 var BUYER_KINDS = ['BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK'];
 var MAX_BUYER_CODE_CHARS = 80;       // ERP 바이어 코드(crm_erp_buyers.code)
@@ -327,6 +335,7 @@ function getState(have) {
  *     만들어 발송 승인 대기로(offer-<요청 번호> — 승인 전에는 보내지 않음)
  *   SEARCH_THUMBS(키트 0.12.6): inquiry_id 또는 search_id(임의 검색 요청 번호) · vis(1 ~ 10) — 검색 결과의 [사진 보기]: 고객 없는 썸네일 작업.
  *     결과(result)는 STUDIO_THUMBS 처럼 'state/thumbs/<job>.json' → getThumbs(job) · getThumbPack(job, vis, k)
+ *   STUDIO_APPROVE(키트 0.12.11 — [사진 페이지 승인]): 이 화면은 받지 않음(STUDIO_APPROVE_WEB_ONLY) — 전용 주소에서만, 여기서는 VM 관리 화면 [웹 시안]
  *   고객에게 갈 글(MESSAGE_DRAFT · BUYER_TG_DRAFT · TEMPLATE_DRAFT)은 보이지 않는 글자를 거절하고, attachments(첨부)는 키트 0.12.0 까지 거절(파일은 0.13.0 부터)
  * @return {string} 요청 번호(requestResult 로 결과 확인)
  */
@@ -335,6 +344,7 @@ function submitRequest(req) {
   req = req || {};
   var kind = String(req.kind || '');
   if (REQUEST_KINDS.indexOf(kind) < 0) throw new Error('알 수 없는 요청: ' + kind.slice(0, 30));
+  if (kind === 'STUDIO_APPROVE') throw new Error(STUDIO_APPROVE_WEB_ONLY);
   var actor = account_();
   if (!/^[^@\s]+@[^@\s]+$/.test(actor)) throw new Error('계정 이메일을 읽지 못했습니다 — appsscript.json 의 userinfo.email 권한을 승인하세요');
   // [보내기](send_now)는 전용 주소에서만 — 토큰으로 증명된 승인자의 요청이어야 함(키트 0.12.11)

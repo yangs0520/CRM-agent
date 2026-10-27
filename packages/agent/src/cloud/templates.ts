@@ -21,12 +21,20 @@
  *                          (remove_at) and when it was taken down (removed_at); unsendable removed · remove_due ·
  *                          expired. Kit 0.12.4 review: a released customer page still on the web is listed past the
  *                          30 days too (it lives until the deal's end + keep days or STUDIO's retention, 1-365 days).
+ *                          Kit 0.12.11: whether the dedicated address's [사진 페이지 승인] can go now (studio_approve -
+ *                          the STUDIO 승인키's state on the VM: registered · missing · blocked, never the key or its
+ *                          account) and per page its open request (approve_requested_at), why the last one did not go
+ *                          (approve_error), the automatic T11 link draft (auto_link) and the customers a link draft of it
+ *                          waits for in 발송 승인 (link_pending). Still no preview address - the web API's preview route
+ *                          gives it to an approver.
  */
 import { readSeller } from "../erp/buyers.js";
 import { customerPageGone, NEWER_RELEASE_SQL, pagePhotos, WEB_PAGE_DAYS } from "../messages/gates.js";
 import { erpCloseDate, TEMPLATE_LANGS, TemplateRepository, type TemplatePurpose, type TemplateVariable } from "../messages/templates.js";
 import type { Db } from "../storage/db.js";
 import { inProgressAt, OPEN_BUILD_MS, studioQuietLimitMs, type DraftStatus } from "../storage/web-drafts.js";
+import { CUSTOMER_PAGES_APPROVE_OFF } from "../studio/settings.js";
+import { readStudioKeyStatus, studioApproveOff, type StudioKeyState } from "../studio/vm-key.js";
 
 export interface CloudTemplate {
   type_id: string;
@@ -81,7 +89,7 @@ export const WEB_PAGES_DAYS = 30;
 export const MAX_WEB_PAGES = 200;
 
 /** The chain's steps a page lists (crm_web_drafts.events; the admin page's EVENT_TEXT words them). */
-export const WEB_PAGE_STEPS = ["draft.request", "draft.started", "data.received", "draft.ready", "draft.failed", "crmApproveDraft", "superseded"] as const;
+export const WEB_PAGE_STEPS = ["draft.request", "draft.started", "data.received", "draft.ready", "draft.failed", "crmApproveRequest", "crmApproveDraft", "superseded"] as const;
 export type WebPageStep = (typeof WEB_PAGE_STEPS)[number];
 const MAX_STEPS = 12;
 
@@ -137,6 +145,14 @@ export interface CloudWebPage {
   keep_days: number | null;
   /** When the customer page was taken down (the deal's end, or the web had nothing left - STUDIO's expiry). */
   removed_at: string | null;
+  /** Kit 0.12.11: the dedicated address's [사진 페이지 승인] not done yet - when it was asked (the screen: '승인 중'). */
+  approve_requested_at: string | null;
+  /** Why the last such request did not release the page (the VM's Korean words) while the page waits for approval. */
+  approve_error: string | null;
+  /** Kit 0.12.11 (4-1): the automatic T11 link draft - made (in 발송 승인) or skipped and why; null before the VM looked. */
+  auto_link: { state: "drafted" | "skipped"; reason: string | null } | null;
+  /** Customers a T11 draft of this page waits for in 발송 승인 (the screen's [링크 보내기] makes no second one). */
+  link_pending: string[];
 }
 
 export interface CloudWebPages {
@@ -150,6 +166,12 @@ export interface CloudWebPages {
   customer_pages: boolean;
   /** STUDIO_PAGE_KEEP_DAYS of the VM (kit 0.12.4) when the bridge knows it: a customer page goes this many days after the deal ends. */
   keep_days?: number;
+  /**
+   * Kit 0.12.11: whether the dedicated address's [사진 페이지 승인] can go now (the VM checks again, with the account): off =
+   * why not (customer pages off, g9-crm-studio quiet, no STUDIO 승인키, a blocked key, no web function); key = the key's
+   * state as g9-crm-studio last said it (null: never said).
+   */
+  studio_approve: { available: boolean; off: string | null; key: StudioKeyState | null };
   pages: CloudWebPage[];
 }
 
@@ -173,9 +195,13 @@ export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: b
     customers: string[]; dispatches: string[] | null; newest: boolean;
     audience: "public" | "customer"; page_url: string | null; page_expires_at: Date | string | null; remove_at: Date | string | null; remove_keep_days: number | null;
     removed_at: Date | string | null;
+    approve_requested_at: Date | string | null; approve_request_id: string | null; approve_request_done_at: Date | string | null; approve_request_error: string | null;
+    auto_link_dispatch_id: string | null; auto_link_reason: string | null; auto_link_at: Date | string | null;
   }>(
     `SELECT d.request_id, d.status, d.created_at, d.updated_at, d.approved_at, d.live_url, d.counts, d.events, d.failure_stage, d.failure_code,
             d.audience, d.page_url, d.page_expires_at, d.remove_at, d.remove_keep_days, d.removed_at,
+            d.approve_requested_at, d.approve_request_id, d.approve_request_done_at, d.approve_request_error,
+            d.auto_link_dispatch_id, d.auto_link_reason, d.auto_link_at,
             array_agg(l.customer_id ORDER BY l.created_at, l.customer_id) AS customers,
             array_remove(array_agg(DISTINCT l.dispatch_id), NULL) AS dispatches,
             NOT ${NEWER_RELEASE_SQL} AS newest
@@ -203,6 +229,19 @@ export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: b
     : { rows: [] };
   const sentTo = new Map<string, string[]>();
   for (const s of sent) sentTo.set(s.request_id, [...(sentTo.get(s.request_id) ?? []), s.customer_id]);
+  // kit 0.12.11: the T11 drafts of the pages waiting in 발송 승인, by customer (the screen's [링크 보내기] makes no second one)
+  const { rows: waiting } = ids.length
+    ? await db.query<{ request_id: string; customer_id: string }>(
+        `SELECT DISTINCT data->'web_page'->>'request_id' AS request_id, data->'recipient_ids'->>0 AS customer_id FROM crm_dispatches
+          WHERE status = 'pending_approval' AND data->'web_page'->>'request_id' = ANY($1::text[]) ORDER BY 1, 2`,
+        [ids],
+      )
+    : { rows: [] };
+  const pendingFor = new Map<string, string[]>();
+  for (const w of waiting) if (w.customer_id) pendingFor.set(w.request_id, [...(pendingFor.get(w.request_id) ?? []), w.customer_id]);
+  // kit 0.12.11: the dedicated address's [사진 페이지 승인] - customer pages on, and what g9-crm-studio last said of the key
+  const key = await readStudioKeyStatus(db);
+  const approveOff = opts.customerPages !== true ? CUSTOMER_PAGES_APPROVE_OFF : studioApproveOff(key, now);
   // the drafts STUDIO is on - any request, an admin one too - by the admin page's rule (inProgressAt): each may be a build
   // ahead of a started one in STUDIO's one-at-a-time queue (studioQuietLimitMs)
   const { rows: busy } = await db.query<{ request_id: string; status: DraftStatus; updated_at: Date | string }>(
@@ -215,6 +254,7 @@ export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: b
     generated_at: now.toISOString(),
     customer_pages: opts.customerPages === true,
     ...(opts.keepDays !== undefined ? { keep_days: opts.keepDays } : {}),
+    studio_approve: { available: approveOff === null, off: approveOff, key: key?.state ?? null },
     pages: rows.map((r) => {
       const c = r.counts ?? {};
       const received = c.received && typeof c.received === "object" ? (c.received as Record<string, unknown>) : {};
@@ -266,6 +306,10 @@ export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: b
         remove_at: customer ? iso(r.remove_at) : null,
         keep_days: customer && r.remove_at !== null && r.remove_keep_days !== null ? Number(r.remove_keep_days) : null,
         removed_at: customer ? iso(r.removed_at) : null,
+        approve_requested_at: r.approve_request_id && r.approve_request_done_at === null ? iso(r.approve_requested_at) : null,
+        approve_error: (r.status === "ready" || r.status === "approve_failed") && r.approve_request_done_at !== null ? r.approve_request_error : null,
+        auto_link: r.auto_link_at === null ? null : { state: r.auto_link_dispatch_id ? "drafted" : "skipped", reason: r.auto_link_dispatch_id ? null : r.auto_link_reason },
+        link_pending: [...new Set(pendingFor.get(r.request_id) ?? [])].sort(),
       };
     }),
   };
