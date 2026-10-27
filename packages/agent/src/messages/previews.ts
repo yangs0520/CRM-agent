@@ -13,7 +13,9 @@
  * only - recorded in crm_message_previews (storage/previews.ts), and gone after PREVIEW_DAYS: the bucket's lifecycle
  * rule (cloud/bootstrap.sh, age 14 on previews/) and the worker's hourly prune of rows and objects. The originals
  * (media/telegram/) are not touched. No image library: the bytes are copied as they came, the size read from the
- * header. Images never go to Claude and nothing of them is logged.
+ * header - and (kit 0.12.11 review) only when the header gives one of at most PREVIEW_MAX_EDGE on each side and
+ * PREVIEW_MAX_PIXELS in all: a browser decodes what the header declares, and a lossless WebP of a few KB can declare
+ * 16384 × 16384 (about 1 GB once decoded). Images never go to Claude and nothing of them is logged.
  */
 
 /** The bucket prefix of the screen copies. */
@@ -24,6 +26,9 @@ export const PREVIEW_DAYS = 14;
 export const PREVIEW_MAX_BYTES = 600_000;
 /** The highest attachment index a copy is named by. */
 export const PREVIEW_IDX_MAX = 9;
+/** The largest picture a screen copy may declare in its header (kit 0.12.11 review): each side, and in all. */
+export const PREVIEW_MAX_EDGE = 8000;
+export const PREVIEW_MAX_PIXELS = 25_000_000;
 /** The image types a screen copy may be (the screen checks each by its first base64 characters). */
 export const PREVIEW_MIMES: readonly string[] = ["image/jpeg", "image/png", "image/webp"];
 /** The message log's ids (storage/messages.ts newMessageId). */
@@ -109,12 +114,24 @@ export function imageSize(b: Uint8Array): { w: number; h: number } | null {
 }
 
 /**
- * The screen copy of an image, or null when the bytes are no JPEG, PNG or WebP or are over PREVIEW_MAX_BYTES. The size
- * is the one given (Telegram's photo size) else what the header says.
+ * Whether the bytes can be a screen copy as they are: a JPEG, PNG or WebP of 1 to PREVIEW_MAX_BYTES bytes whose header
+ * gives its size, at most PREVIEW_MAX_EDGE on each side and PREVIEW_MAX_PIXELS in all (kit 0.12.11 review - one the
+ * header does not size, or sizes larger, is never copied: the worker falls back to a smaller size or none).
+ */
+export function previewFits(bytes: Uint8Array): boolean {
+  if (!previewMime(bytes) || bytes.length === 0 || bytes.length > PREVIEW_MAX_BYTES) return false;
+  const px = imageSize(bytes);
+  return !!px && px.w <= PREVIEW_MAX_EDGE && px.h <= PREVIEW_MAX_EDGE && px.w * px.h <= PREVIEW_MAX_PIXELS;
+}
+
+/**
+ * The screen copy of an image, or null when the bytes do not previewFits (no JPEG, PNG or WebP, over PREVIEW_MAX_BYTES,
+ * no size in the header or a picture over the limits). The size is the one given (Telegram's photo size) else what the
+ * header says.
  */
 export function previewDoc(messageId: string, idx: number, bytes: Uint8Array, size: { w: number; h: number } | null = null): PreviewDoc | null {
   const mime = previewMime(bytes);
-  if (!mime || bytes.length > PREVIEW_MAX_BYTES || bytes.length === 0) return null;
+  if (!mime || !previewFits(bytes)) return null;
   const px = size ?? imageSize(bytes);
   previewObjectName(messageId, idx);
   return { v: 1, message_id: messageId, idx, mime, w: px?.w ?? null, h: px?.h ?? null, data: Buffer.from(bytes).toString("base64") };

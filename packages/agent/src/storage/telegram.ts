@@ -23,7 +23,8 @@
  * stay valid, so a long outage only delays the copy; `crm tg-media-retry` puts failed rows back. An edit that replaces
  * the attachment re-queues the row with the new file (the earlier object stays in the bucket). Kit 0.12.11: a customer's
  * image row also names the size its screen copy is made from (preview_* - storage/previews.ts, messages/previews.ts); a
- * replaced attachment drops the earlier copy's row.
+ * replaced attachment drops the earlier copy's row. A copy that failed for a temporary reason is made again on a later
+ * pass (review): preview_tries, preview_retry_at - at most TG_PREVIEW_RETRIES more times, 5 · 15 · 45 minutes after.
  *
  * A delete that comes before its message (inbox rows are retried on their own clocks, so a deferred message can come
  * after its delete) leaves a mark under the message's external id (crm_tg_deleted, TG_DELETE_MARK_DAYS): the message
@@ -259,6 +260,9 @@ export type TgMediaStatus = "pending" | "stored" | "too_large" | "failed" | "ski
  */
 export const TG_MEDIA_MAX_ATTEMPTS = 5;
 
+/** Kit 0.12.11 review: a screen copy that failed for a temporary reason is tried this many more times (5, 15, 45 minutes after a failure). */
+export const TG_PREVIEW_RETRIES = 3;
+
 /** How a failed attempt is recorded (failMedia). */
 export interface TgMediaFailure {
   /**
@@ -310,8 +314,44 @@ export interface TgMediaRow {
   created_at: string;
   /** Kit 0.12.11: the message's direction (in = a customer's: the only ones with a screen copy). */
   direction: string | null;
+  /** Kit 0.12.11 review: the message's time (no screen copy for a message older than the copies are kept). */
+  sent_at: string | null;
   preview: TgMediaPreviewSource | null;
 }
+
+/** A stored attachment whose screen copy is due again (claimPreviewRetries): where the stored file is and its size. */
+export interface TgPreviewRetryRow extends TgMediaRow {
+  object_name: string | null;
+  stored_size: number | null;
+}
+
+type MediaRowRaw = Omit<TgMediaRow, "size" | "created_at" | "sent_at" | "preview"> & {
+  size: string | null;
+  created_at: Date | string;
+  sent_at: Date | string | null;
+  preview_file_id: string | null;
+  preview_file_unique_id: string | null;
+  preview_size: string | null;
+  preview_w: number | null;
+  preview_h: number | null;
+};
+
+/** The columns a claimed attachment row is read with (claimMedia, claimPreviewRetries): its message's direction and time too. */
+const MEDIA_ROW_COLUMNS = `id::text AS id, message_id, idx, file_id, file_unique_id, kind, mime_type, size::text AS size, attempts, created_at,
+                  (SELECT m.direction FROM crm_messages m WHERE m.message_id = crm_tg_media.message_id) AS direction,
+                  (SELECT m.sent_at FROM crm_messages m WHERE m.message_id = crm_tg_media.message_id) AS sent_at,
+                  preview_file_id, preview_file_unique_id, preview_size::text AS preview_size, preview_w, preview_h`;
+
+const toMediaRow = ({ preview_file_id, preview_file_unique_id, preview_size, preview_w, preview_h, ...r }: MediaRowRaw): TgMediaRow => ({
+  ...r,
+  size: r.size === null ? null : Number(r.size),
+  created_at: iso(r.created_at)!,
+  sent_at: iso(r.sent_at),
+  preview:
+    preview_file_id && preview_file_unique_id && preview_w && preview_h
+      ? { file_id: preview_file_id, file_unique_id: preview_file_unique_id, size: preview_size === null ? null : Number(preview_size), w: preview_w, h: preview_h }
+      : null,
+});
 
 export interface TgMediaResult {
   status: Exclude<TgMediaStatus, "pending">;
@@ -905,7 +945,7 @@ export class TelegramRepository {
               mime_type = EXCLUDED.mime_type, size = EXCLUDED.size, status = EXCLUDED.status, attempts = 0, hard_attempts = 0, next_attempt_at = now(),
               object_name = NULL, sha256 = NULL, stored_size = NULL, last_error = NULL, updated_at = now(),
               preview_file_id = EXCLUDED.preview_file_id, preview_file_unique_id = EXCLUDED.preview_file_unique_id, preview_size = EXCLUDED.preview_size,
-              preview_w = EXCLUDED.preview_w, preview_h = EXCLUDED.preview_h
+              preview_w = EXCLUDED.preview_w, preview_h = EXCLUDED.preview_h, preview_tries = 0, preview_retry_at = NULL
         WHERE crm_tg_media.file_unique_id IS DISTINCT FROM EXCLUDED.file_unique_id
        RETURNING id::text AS id`,
       [r.message_id, r.idx, r.file_id, r.file_unique_id, r.kind, r.mime_type ?? null, r.size ?? null, opts.skip ? "skipped" : "pending", p?.file_id ?? null, p?.file_unique_id ?? null, p?.size ?? null, p?.w ?? null, p?.h ?? null],
@@ -916,34 +956,45 @@ export class TelegramRepository {
 
   /** Claim due pending rows under a lease (SKIP LOCKED), oldest first; each claim counts as an attempt. */
   async claimMedia(limit = 5, leaseSeconds = 300): Promise<TgMediaRow[]> {
-    type Raw = Omit<TgMediaRow, "size" | "created_at" | "preview"> & {
-      size: string | null;
-      created_at: Date | string;
-      preview_file_id: string | null;
-      preview_file_unique_id: string | null;
-      preview_size: string | null;
-      preview_w: number | null;
-      preview_h: number | null;
-    };
-    const { rows } = await this.db.query<Raw>(
+    const { rows } = await this.db.query<MediaRowRaw>(
       `UPDATE crm_tg_media SET attempts = attempts + 1, next_attempt_at = now() + make_interval(secs => $2), updated_at = now()
         WHERE id IN (SELECT id FROM crm_tg_media WHERE status = 'pending' AND next_attempt_at <= now() ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
-        RETURNING id::text AS id, message_id, idx, file_id, file_unique_id, kind, mime_type, size::text AS size, attempts, created_at,
-                  (SELECT m.direction FROM crm_messages m WHERE m.message_id = crm_tg_media.message_id) AS direction,
-                  preview_file_id, preview_file_unique_id, preview_size::text AS preview_size, preview_w, preview_h`,
+        RETURNING ${MEDIA_ROW_COLUMNS}`,
       [limit, leaseSeconds],
     );
-    return rows
-      .map(({ preview_file_id, preview_file_unique_id, preview_size, preview_w, preview_h, ...r }) => ({
-        ...r,
-        size: r.size === null ? null : Number(r.size),
-        created_at: iso(r.created_at)!,
-        preview:
-          preview_file_id && preview_file_unique_id && preview_w && preview_h
-            ? { file_id: preview_file_id, file_unique_id: preview_file_unique_id, size: preview_size === null ? null : Number(preview_size), w: preview_w, h: preview_h }
-            : null,
-      }))
-      .sort((a, b) => Number(a.id) - Number(b.id));
+    return rows.map(toMediaRow).sort((a, b) => Number(a.id) - Number(b.id));
+  }
+
+  /**
+   * Kit 0.12.11 review: a screen copy failed for a temporary reason - one more failed try; due again 5, 15 or 45 minutes
+   * later while at most TG_PREVIEW_RETRIES tries have failed since the first, else given up (preview_retry_at NULL).
+   * Only while the row still holds that file and is stored. True when it will be tried again.
+   */
+  async deferPreview(id: string, fileUniqueId: string): Promise<boolean> {
+    const { rows } = await this.db.query<{ again: boolean }>(
+      `UPDATE crm_tg_media SET preview_tries = preview_tries + 1, updated_at = now(),
+              preview_retry_at = CASE WHEN preview_tries < $3 THEN now() + interval '5 minutes' * power(3, preview_tries) ELSE NULL END
+        WHERE id = $1::bigint AND status = 'stored' AND file_unique_id = $2
+        RETURNING preview_retry_at IS NOT NULL AS again`,
+      [id, fileUniqueId, TG_PREVIEW_RETRIES],
+    );
+    return rows[0]?.again ?? false;
+  }
+
+  /** Kit 0.12.11 review: stored rows whose screen copy is due again, claimed under a lease (SKIP LOCKED), the longest due first. */
+  async claimPreviewRetries(limit = 5, leaseSeconds = 300): Promise<TgPreviewRetryRow[]> {
+    const { rows } = await this.db.query<MediaRowRaw & { object_name: string | null; stored_size: string | null }>(
+      `UPDATE crm_tg_media SET preview_retry_at = now() + make_interval(secs => $2)
+        WHERE id IN (SELECT id FROM crm_tg_media WHERE preview_retry_at <= now() AND status = 'stored' ORDER BY preview_retry_at, id LIMIT $1 FOR UPDATE SKIP LOCKED)
+        RETURNING ${MEDIA_ROW_COLUMNS}, object_name, stored_size::text AS stored_size`,
+      [limit, leaseSeconds],
+    );
+    return rows.map(({ object_name, stored_size, ...r }) => ({ ...toMediaRow(r), object_name, stored_size: stored_size === null ? null : Number(stored_size) }));
+  }
+
+  /** Kit 0.12.11 review: no more tries of this row's screen copy (made, nothing to copy, or failed for good). */
+  async settlePreview(id: string): Promise<void> {
+    await this.db.query("UPDATE crm_tg_media SET preview_retry_at = NULL WHERE id = $1::bigint AND preview_retry_at IS NOT NULL", [id]);
   }
 
   /**

@@ -36,11 +36,14 @@ export class MessagePreviewRepository {
     );
   }
 
-  /** The (message, index) pairs of these messages that have a copy, as "<message_id>:<idx>". */
-  async keysOf(messageIds: readonly string[]): Promise<Set<string>> {
-    if (!messageIds.length) return new Set();
-    const { rows } = await this.db.query<{ message_id: string; idx: number }>("SELECT message_id, idx FROM crm_message_previews WHERE message_id = ANY($1::text[])", [[...messageIds]]);
-    return new Set(rows.map((r) => `${r.message_id}:${r.idx}`));
+  /** The (message, index) pairs of these messages that have a copy, as "<message_id>:<idx>" - each with what it was made from. */
+  async keysOf(messageIds: readonly string[]): Promise<Map<string, PreviewSource>> {
+    if (!messageIds.length) return new Map();
+    const { rows } = await this.db.query<{ message_id: string; idx: number; source: PreviewSource }>(
+      "SELECT message_id, idx, source FROM crm_message_previews WHERE message_id = ANY($1::text[])",
+      [[...messageIds]],
+    );
+    return new Map(rows.map((r) => [`${r.message_id}:${r.idx}`, r.source]));
   }
 
   /** The attachment's copy row is gone (its file was replaced); returns the object name it named, or null. */

@@ -1544,7 +1544,8 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
       expect(await row(media.photo).locator(".bubble").innerText()).toMatch(/^engine bay, as asked\s+사진 보기\s+사진 · 1\.2 MB · 저장됨$/u);
       expect(await row(media.pending).locator(".att-chip").innerText()).toBe("사진 · 176 KB · 받는 중");
       expect(await row(media.scan).locator('[data-act="media-preview"]').count()).toBe(1);
-      expect(await row(media.scan).locator(".att-meta").innerText()).toBe("문서 · [NAME] [NAME] passport.png · 2.3 MB · 저장됨");
+      // the scan's copy is only the file's thumbnail (kit 0.12.11 review): the tile says the original is on Telegram
+      expect(await row(media.scan).locator(".att-meta").allInnerTexts()).toEqual(["문서 · [NAME] [NAME] passport.png · 2.3 MB · 저장됨", "작은 미리 보기(큰 그림 파일) — 원본은 Telegram 에서"]);
       expect(await row(media.big).locator(".att-chip").innerText()).toBe("문서 · price_list.pdf · 23.8 MB · 20MB 넘음(Telegram 에서 보기)");
       expect(await row(media.echo).locator(".att-chip").innerText()).toBe("사진 · 88 KB · 기록만(회사 계정이 보낸 첨부)");
       expect(await row(media.echo).locator('[data-act="media-preview"]').count()).toBe(0);

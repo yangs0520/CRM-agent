@@ -748,8 +748,10 @@ tg_webhook_status() {
 }
 
 # [Telegram 연결] from the worker's status file: bot, webhook (Telegram's undelivered updates), allowed / waiting
-# business accounts, held updates, attachments to fetch; the last update received (kit 0.12.11); then a "!!" line for
-# each thing that needs a hand - since 0.12.11 also no allowed connection that is on, and connections switched off.
+# business accounts, connections that are off (information - a stranger who connected the public bot and left, an old
+# connection), held updates, attachments to fetch; the last update received (kit 0.12.11); then a "!!" line for each
+# thing that needs a hand - since 0.12.11 also no allowed connection that is on: the allowed company account's
+# connection switched off (connections.allowed_off - fix: switch it on again), else none at all (connect, allow).
 # Older than 10 minutes = the worker stopped writing it. Strings from the file are printed without control characters.
 tg_link_status() {
   local at t err_at last
@@ -774,11 +776,11 @@ tg_link_status() {
        elif $wh.ours != true then "웹훅이 다른 주소(sudo g9crm tg status)"
        elif $wh.last_error != null then "웹훅 등록됨(대기 \($wh.pending | n))"
        else "웹훅 정상(대기 \($wh.pending | n))" end) as $w
-    | "[Telegram 연결] \($b) · \($w) · 회사 계정 허용 \($c.allowed | n) · 대기 \($c.pending | n) · 보류 \($i.held | n) · 첨부 대기 \($m.pending | n)",
+    | "[Telegram 연결] \($b) · \($w) · 회사 계정 허용 \($c.allowed | n) · 대기 \($c.pending | n)\(if ($c.disabled | n) > 0 then " · 꺼진 연결 \($c.disabled | n)" else "" end) · 보류 \($i.held | n) · 첨부 대기 \($m.pending | n)",
       "  마지막 수신 \($last)",
-      (if ($c.allowed | n) == 0 then "!! 허용된 Telegram 회사 계정 연결이 없습니다 — 챗봇 연결 · sudo g9crm tg allow" else empty end),
+      (if ($c.allowed_off | n) > 0 then "!! 허용한 Telegram 회사 계정의 챗봇 연결이 꺼져 있습니다(\($c.allowed_off | n)) — 그 계정의 Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기"
+       elif ($c.allowed | n) == 0 then "!! 허용된 Telegram 회사 계정 연결이 없습니다 — 챗봇 연결 · sudo g9crm tg allow" else empty end),
       (if ($c.pending | n) > 0 then "!! 허용 대기 중인 Telegram 계정 \($c.pending | n) — sudo g9crm tg status 로 누구인지 확인 → sudo g9crm tg allow <사용자 ID> (모르는 계정은 tg deny <사용자 ID>)" else empty end),
-      (if ($c.disabled | n) > 0 then "!! 꺼진 연결 \($c.disabled | n) — Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기" else empty end),
       (if ($wh | type) == "object" and $wh.last_error != null then "!! 웹훅 오류(\($errat)): \($wh.last_error | text(120))" else empty end),
       (if ($c.extra_rights | n) > 0 then "!! 봇 권한이 넓습니다 — 휴대폰 앱에서 권한을 끄세요" else empty end),
       (if ($bot | type) == "object" and $bot.business == false then "!! Business Mode 꺼짐 — @BotFather › Bot Settings › Business Mode" else empty end),

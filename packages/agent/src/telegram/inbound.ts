@@ -78,7 +78,7 @@ import { GcsError, type BlobStore } from "../cloud/gcs.js";
 import { DraftFlusher, type InquiryParserLike } from "../messages/drafts.js";
 import { logMessage, messageLanguage, MessageClassifier } from "../messages/log.js";
 import { InquiryParser } from "../parser/index.js";
-import { isPreviewIdx, MESSAGE_ID_RE, PREVIEW_DAYS, PREVIEW_MAX_BYTES, PREVIEW_MIMES, previewDoc, previewMime, previewObjectName, type PreviewDoc } from "../messages/previews.js";
+import { isPreviewIdx, MESSAGE_ID_RE, PREVIEW_DAYS, PREVIEW_MAX_BYTES, PREVIEW_MIMES, previewDoc, previewFits, previewObjectName, type PreviewDoc } from "../messages/previews.js";
 import type { Db, Queryable } from "../storage/db.js";
 import { MessageRepository, type StoredMessage } from "../storage/messages.js";
 import { MessagePreviewRepository, type PreviewSource } from "../storage/previews.js";
@@ -893,6 +893,21 @@ export class TelegramInbound {
       left -= rows.length;
       for (const row of rows) await this.fetchOne(row, this.api, this.store, report);
     }
+    // kit 0.12.11 review: screen copies that failed for a temporary reason, again (5 · 15 · 45 minutes later) - from the
+    // stored file when it is small enough, else the photo size or thumbnail through the Bot API
+    for (const row of await this.tg.claimPreviewRetries(TG_MEDIA_CLAIM, this.o.leaseSeconds)) {
+      let original: Uint8Array = new Uint8Array(0);
+      try {
+        if (row.object_name && row.stored_size !== null && row.stored_size <= PREVIEW_MAX_BYTES && this.store.getBytes) original = (await this.store.getBytes(row.object_name)) ?? original;
+      } catch (err) {
+        if (tgTransientMediaError(err)) {
+          await this.tg.deferPreview(row.id, row.file_unique_id);
+          this.log(`tg-worker media=${row.id} preview failed error=${tgErrorTag(err)} temporary`);
+          continue;
+        }
+      }
+      await this.screenCopy(row, original, this.api, this.store, report);
+    }
   }
 
   private async tooLarge(row: TgMediaRow, why: string, report: TgRunReport): Promise<void> {
@@ -957,22 +972,30 @@ export class TelegramInbound {
    */
   private async screenCopy(row: TgMediaRow, original: Uint8Array, api: TgBotApiLike, store: BlobStore, report: TgRunReport): Promise<void> {
     if (row.direction !== "in" || !(row.kind === "image" || (row.kind === "document" && PREVIEW_MIMES.includes(row.mime_type ?? "")))) return;
+    // kit 0.12.11 review: never for a message older than the copies are kept (tg media-retry of an old row, a late edit
+    // of an old photo) - nobody could open it (messages.json holds 14 days)
+    if (row.sent_at && Date.parse(row.sent_at) < this.now().getTime() - PREVIEW_DAYS * 86_400_000) return await this.tg.settlePreview(row.id);
     try {
       const p = row.preview;
       const px = p ? { w: p.w, h: p.h } : null;
       let pick: { bytes: Uint8Array; source: PreviewSource; px: { w: number; h: number } | null } | null = null;
-      // the photo's own size is Telegram's (the copy's size when the chosen size is the file itself); else the header's
-      if (previewMime(original) && original.length <= PREVIEW_MAX_BYTES) pick = { bytes: original, source: "original", px: row.kind === "image" && p?.file_unique_id === row.file_unique_id ? px : null };
+      // the photo's own size is Telegram's (the copy's size when the chosen size is the file itself); else the header's.
+      // The file itself only when it fits (≤ 600 KB and a picture of at most 8000 px a side, 25 Mpx - review): a larger
+      // picture of few bytes would hang the viewer's browser - the smaller size or thumbnail then
+      if (previewFits(original)) pick = { bytes: original, source: "original", px: row.kind === "image" && p?.file_unique_id === row.file_unique_id ? px : null };
       else if (p && p.file_unique_id !== row.file_unique_id) pick = await this.smallFile(api, p.file_id, row.kind === "image" ? "photo" : "thumbnail", px);
       const doc = pick ? previewDoc(row.message_id, row.idx, pick.bytes, pick.px) : null;
       // too large and no smaller size, or not an image after all: the bubble keeps its chip
-      if (!pick || !doc) return;
+      if (!pick || !doc) return await this.tg.settlePreview(row.id);
       await writePreview(store, doc);
       await new MessagePreviewRepository(this.db).record({ message_id: doc.message_id, idx: doc.idx, object_name: previewObjectName(doc.message_id, doc.idx), mime: doc.mime, w: doc.w, h: doc.h, bytes: pick.bytes.length, source: pick.source });
+      await this.tg.settlePreview(row.id);
       report.media_previews += 1;
     } catch (err) {
       report.media_previews_failed += 1;
-      this.log(`tg-worker media=${row.id} preview failed error=${tgErrorTag(err)}`);
+      // a temporary failure (the bucket, Telegram's network or 5xx) is tried again on a later pass, three times (review)
+      const again = tgTransientMediaError(err) ? await this.tg.deferPreview(row.id, row.file_unique_id) : (await this.tg.settlePreview(row.id), false);
+      this.log(`tg-worker media=${row.id} preview failed error=${tgErrorTag(err)}${again ? " temporary" : ""}`);
     }
   }
 
@@ -988,37 +1011,55 @@ export class TelegramInbound {
     }
   }
 
+  /** Kit 0.12.11 review: the backfill's place (the last row id it took - newest first), and whether it has gone through them all. */
+  #backfillFrom: string | null = null;
+  #backfillDone = false;
+
   /**
-   * When the loop starts: customers' images stored in the last PREVIEW_DAYS without a screen copy, whose stored file is
-   * a JPEG, PNG or WebP of at most PREVIEW_MAX_BYTES, get one from the bucket's copy (no Telegram call for old messages;
-   * a larger file stays without one). At most `limit`; returns how many were written.
+   * Customers' images stored in the last PREVIEW_DAYS without a screen copy, whose stored file fits a copy as it is (a
+   * JPEG, PNG or WebP of at most PREVIEW_MAX_BYTES, its picture within the limits), get one from the bucket's copy - no
+   * Telegram call for old messages; a larger file stays without one. In slices after the loop's passes (kit 0.12.11
+   * review - never before the first, so receiving never waits for it): at most `limit` rows and `budgetMs` a call,
+   * newest first, going on where the last call stopped; a temporary bucket error ends the call there (that row is taken
+   * again next time). Returns how many were written; once through all, it does nothing.
    */
-  async backfillPreviews(limit = 200): Promise<number> {
+  async backfillPreviews(limit = PREVIEW_BACKFILL_PER_PASS, budgetMs = PREVIEW_PASS_BUDGET_MS): Promise<number> {
     const store = this.store;
-    if (!this.media || !store?.getBytes) return 0;
+    if (this.#backfillDone || !this.media || !store?.getBytes) return 0;
+    const started = Date.now();
     const { rows } = await this.db.query<{ id: string; message_id: string; idx: number; kind: string; object_name: string; preview_w: number | null; preview_h: number | null; preview_unique: string | null; file_unique_id: string }>(
       `SELECT x.id::text AS id, x.message_id, x.idx, x.kind, x.object_name, x.preview_w, x.preview_h, x.preview_file_unique_id AS preview_unique, x.file_unique_id
          FROM crm_tg_media x JOIN crm_messages m ON m.message_id = x.message_id
         WHERE x.status = 'stored' AND x.object_name IS NOT NULL AND x.stored_size <= $1 AND m.direction = 'in'
           AND (x.kind = 'image' OR (x.kind = 'document' AND x.mime_type = ANY($2::text[])))
           AND m.sent_at >= now() - make_interval(days => $3)
+          AND ($5::bigint IS NULL OR x.id < $5::bigint)
           AND NOT EXISTS (SELECT 1 FROM crm_message_previews p WHERE p.message_id = x.message_id AND p.idx = x.idx)
         ORDER BY x.id DESC LIMIT $4`,
-      [PREVIEW_MAX_BYTES, [...PREVIEW_MIMES], PREVIEW_DAYS, limit],
+      [PREVIEW_MAX_BYTES, [...PREVIEW_MIMES], PREVIEW_DAYS, limit, this.#backfillFrom],
     );
+    if (!rows.length) {
+      this.#backfillDone = true;
+      return 0;
+    }
     let written = 0;
     for (const r of rows) {
+      if (Date.now() - started > budgetMs) break;
       try {
         const bytes = await store.getBytes(r.object_name);
         const px = r.kind === "image" && r.preview_unique === r.file_unique_id && r.preview_w && r.preview_h ? { w: r.preview_w, h: r.preview_h } : null;
         const doc = bytes ? previewDoc(r.message_id, r.idx, bytes, px) : null;
-        if (!bytes || !doc) continue;
-        await writePreview(store, doc);
-        await new MessagePreviewRepository(this.db).record({ message_id: doc.message_id, idx: doc.idx, object_name: previewObjectName(doc.message_id, doc.idx), mime: doc.mime, w: doc.w, h: doc.h, bytes: bytes.length, source: "original" });
-        written += 1;
+        if (bytes && doc) {
+          await writePreview(store, doc);
+          await new MessagePreviewRepository(this.db).record({ message_id: doc.message_id, idx: doc.idx, object_name: previewObjectName(doc.message_id, doc.idx), mime: doc.mime, w: doc.w, h: doc.h, bytes: bytes.length, source: "original" });
+          written += 1;
+        }
       } catch (err) {
         this.log(`tg-worker media=${r.id} preview failed error=${tgErrorTag(err)}`);
+        // the bucket is slow or away: stop here, this row first next time
+        if (tgTransientMediaError(err)) break;
       }
+      this.#backfillFrom = r.id;
     }
     if (written) this.log(`tg-worker previews=${written} (earlier images, from the bucket)`);
     return written;
@@ -1039,6 +1080,11 @@ async function writePreview(store: BlobStore, doc: PreviewDoc): Promise<void> {
 }
 
 // ------------------------------------------------------------------ the loop
+
+/** Kit 0.12.11 review: the screen-copy backfill takes at most this many rows after a pass … */
+export const PREVIEW_BACKFILL_PER_PASS = 20;
+/** … and the backfill (a pass) or the prune (an hour) at most this long - a slow or failing bucket never holds receiving. */
+export const PREVIEW_PASS_BUDGET_MS = 20_000;
 
 export interface TgHousekeeping {
   purged: number;
@@ -1069,13 +1115,17 @@ export async function tgHousekeeping(tg: TelegramRepository, opts: { retentionDa
   };
 }
 
-async function expirePreviews(previews: MessagePreviewRepository, store: BlobStore | null): Promise<number> {
+async function expirePreviews(previews: MessagePreviewRepository, store: BlobStore | null, budgetMs = PREVIEW_PASS_BUDGET_MS): Promise<number> {
   let n = 0;
+  const started = Date.now();
   for (const r of await previews.expired(PREVIEW_DAYS)) {
+    // kit 0.12.11 review: bounded - a bucket that fails (or is slow) ends this hour's prune; the rest wait for the next
+    // hour (the bucket's own 14-day rule deletes the objects meanwhile) and receiving never waits for it
+    if (Date.now() - started > budgetMs) break;
     try {
       if (store?.delete) await store.delete(r.object_name);
     } catch {
-      continue;
+      break;
     }
     if (await previews.drop(r.message_id, r.idx, r.object_name, PREVIEW_DAYS)) n += 1;
   }
@@ -1101,16 +1151,17 @@ export async function runTgWorkerLoop(inbound: TelegramInbound, opts: TgWorkerLo
   const log = opts.log ?? ((line: string) => console.log(line));
   const remote = opts.remote !== undefined ? opts.remote : opts.statusFile && inbound.api ? new TgRemoteStatus(inbound.api, { expectedUrl: opts.expectedUrl ?? null }) : null;
   let lastPurge = 0;
-  // kit 0.12.11: images received before this kit (or whose copy a stop interrupted) get their screen copy from the bucket
-  try {
-    await inbound.backfillPreviews();
-  } catch (err) {
-    log(`tg-worker previews backfill error=${tgErrorTag(err)}`);
-  }
   while (!opts.signal.aborted) {
     const r = await inbound.runOnce();
     if (r.inbox_rows || r.inquiries || r.media_stored || r.media_failed || r.media_too_large) {
       log(`tg-worker pass rows=${r.inbox_rows} messages=${r.messages} echoes=${r.echoes} edits=${r.edits} deletes=${r.deletes} held=${r.held} inquiries=${r.inquiries} media=${r.media_stored} failed=${r.failed_rows}`);
+    }
+    // kit 0.12.11: images received before this kit (or whose copy a stop interrupted) get their screen copy from the
+    // bucket - after the pass, a slice at a time (review: receiving never waits for it)
+    try {
+      await inbound.backfillPreviews();
+    } catch (err) {
+      log(`tg-worker previews backfill error=${tgErrorTag(err)}`);
     }
     if (Date.now() - lastPurge > 3600_000) {
       const h = await tgHousekeeping(inbound.tg, { ...opts, store: inbound.store });
@@ -1124,7 +1175,7 @@ export async function runTgWorkerLoop(inbound: TelegramInbound, opts: TgWorkerLo
     }
     if (opts.statusFile) {
       await remote?.refresh();
-      writeTgStatusFile(opts.statusFile, await buildTgStatus(inbound.tg, remote, new Date()), log);
+      writeTgStatusFile(opts.statusFile, await buildTgStatus(inbound.tg, remote, new Date(), { heldDays: opts.heldDays }), log);
     }
     // the wait's abort listener goes when its timer fires (one per pass would pile up on the signal)
     await new Promise<void>((resolve) => {

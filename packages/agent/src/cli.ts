@@ -738,7 +738,7 @@ async function tgWorkerCommand(values: { pglite?: string; once?: boolean; interv
       const kept = await tgHousekeeping(inbound.tg, { retentionDays: wcfg.retentionDays, heldDays: wcfg.heldDays, store });
       if (wcfg.statusFile && remote) {
         await remote.refresh();
-        writeTgStatusFile(wcfg.statusFile, await buildTgStatus(inbound.tg, remote, new Date()));
+        writeTgStatusFile(wcfg.statusFile, await buildTgStatus(inbound.tg, remote, new Date(), { heldDays: wcfg.heldDays }));
       }
       console.log(JSON.stringify({ ...report, ...kept }));
       return report.failed_rows ? 1 : 0;

@@ -1015,7 +1015,12 @@ describe("tg-worker: stale and future", () => {
 });
 
 describe("tg-worker: attachments", () => {
-  const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(120, 7)]);
+  // a JPEG whose header gives its size (SOF0, 1280 × 960): a screen copy is made only of a picture whose header sizes it
+  // (kit 0.12.11 review)
+  const JPEG = Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0xc0, 0x05, 0x00, 0x03]),
+    Buffer.alloc(120, 7),
+  ]);
   const NOT_PDF = Buffer.from("this is not a pdf at all, only text");
   const OGG = Buffer.from("OggS fake voice bytes");
   const files: Record<string, { unique: string; path: string; bytes: Buffer }> = {
@@ -1339,7 +1344,8 @@ describe("tg-worker: attachments", () => {
   });
 
   it("an edit that replaces the attachment keeps the earlier item in data.edits and fetches the new file; the earlier copy stays in the bucket", async () => {
-    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 3)]);
+    // a PNG whose IHDR gives its size (640 × 480 - kit 0.12.11 review: only a sized picture is copied)
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x02, 0x80, 0x00, 0x00, 0x01, 0xe0]), Buffer.alloc(64, 3)]);
     const bytes: Record<string, Buffer> = { "test-uniq-first": JPEG, "test-uniq-second": PNG, "test-uniq-third": NOT_PDF };
     const api: TgBotApiLike = {
       getMe: () => Promise.reject(new Error("unused")),
@@ -1599,7 +1605,69 @@ describe("tg-worker: screen copies of customers' images (kit 0.12.11 ② — 눌
     }
   });
 
-  it("copies older than 14 days go every hour - the object, then its row; one whose object cannot be deleted now stays for the next hour; without the bucket the rows only", async () => {
+  it("kit 0.12.11 review: a copy is made only of a picture whose header sizes it within 8000 px a side and 25 Mpx (a few-KB WebP can declare 16384²); a copy that failed for a temporary reason is made again later; none for a message older than 14 days", async () => {
+    const { previewDoc, previewFits } = await import("../src/messages/previews.js");
+    expect([previewFits(jpegOf(1280, 960)), previewFits(jpegOf(5000, 5000)), previewFits(jpegOf(5000, 5001)), previewFits(jpegOf(8001, 100)), previewFits(webpOf(16384, 16384)), previewFits(pngOf(60000, 60000))]).toEqual([true, true, false, false, false, false]);
+    expect(previewFits(Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(120, 7)]))).toBe(false);
+    expect(previewDoc("M-0123456789abcdef", 0, webpOf(16384, 16384))).toBeNull();
+    const BOMB = webpOf(16384, 16384);
+    const THUMB = jpegOf(240, 320, 9_000);
+    const XL = jpegOf(1280, 960, 300_000);
+    const files: Record<string, Buffer> = { bomb: BOMB, th: THUMB, orig2: jpegOf(2560, 1920, 700_000), xl2: XL };
+    let xlFails = 1;
+    const mock = await startTgApiMock({
+      token: TG_TOKEN,
+      routes: {
+        getFile: (req) => {
+          const id = (req.json as { file_id: string }).file_id;
+          const name = id.replace(/^test-file-id-/u, "").replace(/-not-real$/u, "");
+          if (name === "xl2" && xlFails > 0) {
+            xlFails -= 1;
+            return fail(502, "Bad Gateway");
+          }
+          const b = files[name]!;
+          return ok({ file_id: id, file_unique_id: `test-uniq-${name}`, file_size: b.length, file_path: `photos/file_${name}.bin` });
+        },
+      },
+    });
+    for (const [name, b] of Object.entries(files)) mock.on(`file:photos/file_${name}.bin`, { bytes: b });
+    const gcs = await startGcsMock();
+    const store = new GcsClient({ bucket: gcs.bucket, apiBase: gcs.base, tokens: { token: async () => gcs.token, invalidate: () => {} }, retryDelaysMs: [1, 1] });
+    const api = new TgBotApi({ base: mock.base, token: new Secret(TG_TOKEN) });
+    try {
+      await connected();
+      await ingest(
+        // an image file whose header declares 16384 × 16384: the thumbnail is copied, never the file
+        msg({ message_id: 1, at: t(1), extra: { document: { ...tgFile("bomb", { mime_type: "image/webp", file_name: "x.webp", file_size: BOMB.length }), thumbnail: size("th", 240, 320, THUMB.length) } } }),
+        // a photo whose 1280 size fails once (Telegram 502): tried again later
+        msg({ message_id: 2, at: t(2), extra: { photo: [size("xl2", 1280, 960, XL.length), size("orig2", 2560, 1920, 700_000)] } }),
+      );
+      expect(await run({ api, store })).toMatchObject({ media_stored: 2, media_previews: 1, media_previews_failed: 1 });
+      const [m1, m2] = [(await logged(1)).message_id, (await logged(2)).message_id];
+      expect(gcs.json(`previews/${m1}/0.json`)).toMatchObject({ mime: "image/jpeg", w: 240, h: 320, data: THUMB.toString("base64") });
+      const retry = async () => (await db.query<{ preview_tries: number; due: boolean | null }>("SELECT preview_tries, preview_retry_at IS NOT NULL AS due FROM crm_tg_media WHERE message_id = $1", [m2])).rows[0];
+      expect(await retry()).toEqual({ preview_tries: 1, due: true });
+      expect(gcs.objects.has(`previews/${m2}/0.json`)).toBe(false);
+      // not due yet: nothing; due: made, and no more tries
+      expect(await run({ api, store })).toMatchObject({ media_previews: 0 });
+      await db.query("UPDATE crm_tg_media SET preview_retry_at = now() - interval '1 second' WHERE message_id = $1", [m2]);
+      expect(await run({ api, store })).toMatchObject({ media_previews: 1, media_previews_failed: 0 });
+      expect(gcs.json(`previews/${m2}/0.json`)).toMatchObject({ mime: "image/jpeg", w: 1280, h: 960, data: XL.toString("base64") });
+      expect(await retry()).toEqual({ preview_tries: 1, due: false });
+      // a message older than 14 days fetched again (tg media-retry, a late edit): its file is stored, no copy is made
+      await db.query("DELETE FROM crm_message_previews WHERE message_id = $1", [m1]);
+      gcs.objects.delete(`previews/${m1}/0.json`);
+      await db.query("UPDATE crm_tg_media SET status = 'pending', next_attempt_at = now() WHERE message_id = $1", [m1]);
+      clock = new Date(clock.getTime() + 15 * 86_400_000);
+      expect(await run({ api, store })).toMatchObject({ media_stored: 1, media_previews: 0, media_previews_failed: 0 });
+      expect(gcs.objects.has(`previews/${m1}/0.json`)).toBe(false);
+    } finally {
+      await mock.close();
+      await gcs.close();
+    }
+  });
+
+  it("copies older than 14 days go every hour - the object, then its row; a bucket that fails ends that hour's prune (kit 0.12.11 review - the rest wait for the next hour, receiving never waits); without the bucket the rows only", async () => {
     const { MessagePreviewRepository } = await import("../src/storage/previews.js");
     const { tgHousekeeping } = await import("../src/telegram/inbound.js");
     const previews = new MessagePreviewRepository(db);
@@ -1615,15 +1683,17 @@ describe("tg-worker: screen copies of customers' images (kit 0.12.11 ② — 눌
       }
       // three past 14 days; the newest stays
       for (let i = 0; i < 3; i += 1) await db.query("UPDATE crm_message_previews SET created_at = now() - make_interval(days => $2) WHERE message_id = $1", [ids[i], 17 - i]);
-      // the bucket fails on the first of them (three tries): it stays for the next hour; the third's object is gone already
+      // the bucket fails on the oldest (three tries): this hour's prune ends there and all wait for the next hour; the third's
+      // object is gone already
       gcs.objects.delete(`previews/${ids[2]}/0.json`);
       gcs.failNext.push(503, 503, 503);
       const h = await tgHousekeeping(tg, { retentionDays: 30, heldDays: 7, store });
-      expect(h.expired_previews).toBe(2);
-      expect((await db.query<{ message_id: string }>("SELECT message_id FROM crm_message_previews ORDER BY message_id")).rows.map((r) => r.message_id).sort()).toEqual([ids[0], ids[3]].sort());
-      expect([...gcs.objects.keys()].sort()).toEqual([`previews/${ids[0]}/0.json`, `previews/${ids[3]}/0.json`].sort());
-      // the next hour: deleted; without a bucket (TG_MEDIA off) the rows go anyway (the bucket's lifecycle rule takes the objects)
-      expect((await tgHousekeeping(tg, { retentionDays: 30, heldDays: 7, store })).expired_previews).toBe(1);
+      expect(h.expired_previews).toBe(0);
+      expect(await previews.count()).toBe(4);
+      // the next hour: the three go (an object already gone is fine); without a bucket (TG_MEDIA off) the rows go anyway (the
+      // bucket's lifecycle rule takes the objects)
+      expect((await tgHousekeeping(tg, { retentionDays: 30, heldDays: 7, store })).expired_previews).toBe(3);
+      expect([...gcs.objects.keys()].sort()).toEqual([`previews/${ids[3]}/0.json`]);
       await db.query("UPDATE crm_message_previews SET created_at = now() - interval '15 days'");
       expect((await tgHousekeeping(tg, { retentionDays: 30, heldDays: 7, store: null })).expired_previews).toBe(1);
       expect(await previews.count()).toBe(0);
@@ -1633,7 +1703,7 @@ describe("tg-worker: screen copies of customers' images (kit 0.12.11 ② — 눌
     }
   });
 
-  it("when the loop starts, customers' images of the last 14 days without a copy get one from the bucket's stored file (at most 600 KB) - no Telegram call; older, larger, the company's and copied ones none", async () => {
+  it("after the loop's passes, a slice at a time, customers' images of the last 14 days without a copy get one from the bucket's stored file (at most 600 KB) - no Telegram call; older, larger, the company's and copied ones none", async () => {
     const gcs = await startGcsMock();
     const store = new GcsClient({ bucket: gcs.bucket, apiBase: gcs.base, tokens: { token: async () => gcs.token, invalidate: () => {} }, retryDelaysMs: [1, 1] });
     const calls: string[] = [];
@@ -1674,11 +1744,26 @@ describe("tg-worker: screen copies of customers' images (kit 0.12.11 ② — 눌
       expect(lines).toContain("tg-worker previews=2 (earlier images, from the bucket)");
       // once: nothing left to copy
       expect(await inbound.backfillPreviews()).toBe(0);
-      // the loop does it when it starts (now the one whose row was there before too)
+      // kit 0.12.11 review: in slices, going on where the last one stopped (a restarted worker goes through them again -
+      // now the one whose copy row was there before too)
+      await db.query("DELETE FROM crm_message_previews");
+      const sliced = worker({ api, store });
+      expect([await sliced.backfillPreviews(1), await sliced.backfillPreviews(1), await sliced.backfillPreviews(1), await sliced.backfillPreviews(1)]).toEqual([1, 1, 1, 0]);
+      expect(await count("crm_message_previews")).toBe(3);
+      // a bucket that fails: the slice stops at that row, which is taken again next time
+      await db.query("DELETE FROM crm_message_previews");
+      const failing = worker({ api, store });
+      gcs.failNext.push(503, 503, 503);
+      expect(await failing.backfillPreviews()).toBe(0);
+      expect(await count("crm_message_previews")).toBe(0);
+      expect(await failing.backfillPreviews()).toBe(3);
+      // the loop does it after its first pass, never before it
       await db.query("DELETE FROM crm_message_previews");
       const stop = new AbortController();
+      const looped = runTgWorkerLoop(worker({ api, store }), { intervalSeconds: 1, retentionDays: 30, heldDays: 7, signal: stop.signal, log: () => {} });
+      for (let i = 0; i < 200 && (await count("crm_message_previews")) < 3; i += 1) await new Promise((r) => setTimeout(r, 10));
       stop.abort();
-      await runTgWorkerLoop(inbound, { intervalSeconds: 1, retentionDays: 30, heldDays: 7, signal: stop.signal, log: () => {} });
+      await looped;
       expect(await count("crm_message_previews")).toBe(3);
       expect(calls).toEqual([]);
     } finally {
@@ -1711,22 +1796,32 @@ describe("tg-worker: status file", () => {
       await connected({ rights: { can_reply: true } });
       await connected({ id: OTHER_CONNECTION_ID, owner: STRANGER, rights: { can_delete_all_messages: true } }, null);
       await remote.refresh();
-      expect(writeTgStatusFile(file, await buildTgStatus(tg, remote, now))).toBe(true);
+      expect(writeTgStatusFile(file, await buildTgStatus(tg, remote, now, { heldDays: 7 }))).toBe(true);
       const text = readFileSync(file, "utf8");
       const json = JSON.parse(text);
       expect(json).toEqual({
         at: "2026-10-10T06:00:00.000Z",
         bot: { username: BOT_USERNAME, business: true },
         webhook: { set: true, ours: true, pending: 2, last_error_at: "2026-10-10T05:00:00.000Z", last_error: expect.stringContaining("503 Service Unavailable"), error_kind: null },
-        connections: { allowed: 1, pending: 1, denied: 0, disabled: 0, can_reply: 1, extra_rights: 1 },
+        connections: { allowed: 1, pending: 1, denied: 0, disabled: 0, allowed_off: 0, can_reply: 1, extra_rights: 1 },
         inbox: { pending: 0, held: 0, parked: 0 },
         media: { pending: 0, failed: 0, too_large: 0, previews: 0 },
         last_update_at: null,
+        // kit 0.12.11 review: the worker's TG_HELD_DAYS (the screen's '보류' row says when held updates go)
+        held_days: 7,
       });
       expect(json.webhook.last_error.length).toBeLessThanOrEqual(120);
       expect(statSync(file).mode & 0o777).toBe(0o644);
       expect(readdirSync(dir)).toEqual(["status.json"]);
       for (const s of [TG_TOKEN, "api.telegram.org", "https://", String(OWNER.id), String(STRANGER.id), "g9_motors_test", "Other Shop", CONNECTION_ID]) expect(text).not.toContain(s);
+      // kit 0.12.11 review: off connections - the waiting stranger's only counts in disabled; the company account's
+      // (allowed) connection switched off is allowed_off, the only one that needs a hand
+      await connected({ id: OTHER_CONNECTION_ID, owner: STRANGER, enabled: false }, null);
+      expect((await buildTgStatus(tg, remote, now)).connections).toMatchObject({ allowed: 1, pending: 0, disabled: 1, allowed_off: 0 });
+      await connected({ rights: { can_reply: true }, enabled: false });
+      expect((await buildTgStatus(tg, remote, now)).connections).toMatchObject({ allowed: 0, pending: 0, disabled: 2, allowed_off: 1 });
+      await connected({ rights: { can_reply: true } });
+      await connected({ id: OTHER_CONNECTION_ID, owner: STRANGER, rights: { can_delete_all_messages: true } }, null);
 
       // an update arrived after Telegram's last error: deliveries work again, the error is not shown
       await ingest(msg({ message_id: 1, at: AT, text: "hello", connection: OTHER_CONNECTION_ID, customer: BUYER2 }));
@@ -1800,7 +1895,7 @@ describe("tg-worker: status file", () => {
       for (let i = 0; i < 100 && !existsSync(file); i += 1) await new Promise((r) => setTimeout(r, 50));
       stop.abort();
       await loop;
-      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ bot: { username: BOT_USERNAME, business: false }, webhook: { set: true, ours: true, error_kind: null } });
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ bot: { username: BOT_USERNAME, business: false }, webhook: { set: true, ours: true, error_kind: null }, held_days: 7 });
       expect(routes(mock)).toEqual(["getMe", "getWebhookInfo"]);
       expect(out).toEqual(
         expect.arrayContaining([

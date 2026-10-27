@@ -1346,6 +1346,11 @@ ALTER TABLE crm_tg_media ADD COLUMN preview_file_unique_id text;
 ALTER TABLE crm_tg_media ADD COLUMN preview_size bigint;
 ALTER TABLE crm_tg_media ADD COLUMN preview_w integer;
 ALTER TABLE crm_tg_media ADD COLUMN preview_h integer;
+-- (review) a copy that failed for a temporary reason (the bucket, Telegram's network or 5xx) is made again on a later
+-- pass, at most 3 more times: the failed tries, and when the next is due (NULL: none - made, given up, never failed)
+ALTER TABLE crm_tg_media ADD COLUMN preview_tries integer NOT NULL DEFAULT 0;
+ALTER TABLE crm_tg_media ADD COLUMN preview_retry_at timestamptz;
+CREATE INDEX crm_tg_media_preview_retry ON crm_tg_media (preview_retry_at) WHERE preview_retry_at IS NOT NULL;
 `,
   },
 ];

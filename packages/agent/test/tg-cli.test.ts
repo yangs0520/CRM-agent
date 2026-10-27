@@ -517,8 +517,9 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
       expect(out.some((l) => l.includes("수신 점검"))).toBe(false);
 
       // the token and the address are there; Telegram failed to deliver at 14:00 KST and nothing came since; the company
-      // account is allowed (its connection on), a stranger's connection is off and waits with two held updates; the
-      // worker writes its file; the account's session counts two customer chats the bot never delivered
+      // account is allowed (its connection on), a stranger's connection is off and waits with two held updates (review:
+      // a connection that is not the company account's is information - nothing to switch on); the worker writes its
+      // file; the account's session counts two customer chats the bot never delivered
       await connect();
       await tg.setOwner(OWNER.id, "allowed", "test");
       await connect({ id: OTHER_CONNECTION_ID, owner: STRANGER, enabled: false });
@@ -545,7 +546,7 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
           "   4. !! 웹훅 전달 — 2026-10-10 14:00 KST 실패 뒤 받은 업데이트 없음: sudo g9crm log tg-webhook — 401(secret)이면 sudo g9crm tg webhook · 5xx 면 sudo g9crm status 의 중계 · caddy",
           "   5. ✓ Business Mode — 켜짐",
           "   6. ✓ 챗봇 연결 — 회사 계정 2 · 연결 2",
-          "   7. !! 연결 켜짐 — 꺼진 연결 1: Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기",
+          "   7. ✓ 연결 켜짐 — 허용한 회사 계정의 연결 켜짐 · 그 밖의 꺼진 연결 1(고칠 것 없음)",
           "   8. ✓ 허용 — 허용한 회사 계정 1",
         ]);
         // held updates are deleted 7 days after they were held: the date the oldest goes
@@ -572,6 +573,25 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
         expect(d[4]).toBe("   4. ✓ 웹훅 전달 — 2026-10-10 14:00 KST 실패 뒤 정상으로 받음");
         expect(d[6]).toBe("   6. ✓ 챗봇 연결 — 회사 계정 1 · 연결 1");
         expect(d[7]).toBe("   7. ✓ 연결 켜짐 — 꺼진 연결 없음");
+        // (review) the company account switched its connection off: that is the '!!' (allowed stays ✓); with nobody
+        // allowed an off connection cannot be told the company account's yet
+        await connect({ enabled: false });
+        out.length = 0;
+        await cmd("tg-status", { remote: true }, env);
+        d = checks();
+        expect(d.slice(6, 9)).toEqual([
+          "   6. ✓ 챗봇 연결 — 회사 계정 1 · 연결 1",
+          "   7. !! 연결 켜짐 — 허용한 회사 계정의 연결이 꺼짐(1): 그 계정의 Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기",
+          "   8. ✓ 허용 — 허용한 회사 계정 1",
+        ]);
+        await db.query("DELETE FROM crm_tg_owners WHERE owner_user_id = $1::bigint", [String(OWNER.id)]);
+        out.length = 0;
+        await cmd("tg-status", { remote: true }, env);
+        d = checks();
+        expect(d[7]).toBe("   7. - 연결 켜짐 — 꺼진 연결 1 — 허용한 회사 계정이 없어 회사 계정 것인지 모름(8. 허용 먼저)");
+        expect(d[8]).toBe("   8. !! 허용 — 허용 대기 1: 위 [Telegram 회사 계정] 줄의 sudo g9crm tg allow <사용자 ID>");
+        await tg.setOwner(OWNER.id, "allowed", "test");
+        await connect();
         expect(d[9]).toBe("   9. ✓ 보류 — 없음");
         expect(d[11]).toMatch(/^ {2}11\. !! 작업\(tg-worker\) — \d{4}-\d{2}-\d{2} \d{2}:\d{2} KST 뒤로 멈춤: sudo g9crm log tg-worker$/u);
         expect(d[14]).toMatch(/^ {2}14\. ✓ 대화 범위 — 받지 못한 고객 대화 없음\(회사 계정 대화 목록 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} KST\)$/u);

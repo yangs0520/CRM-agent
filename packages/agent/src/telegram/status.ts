@@ -6,17 +6,21 @@
  * and attachments, and when the newest webhook body arrived.
  *
  *   {"at", "bot": {username, business} | null, "webhook": {set, ours, pending, last_error_at, last_error, error_kind} | null,
- *    "connections": {allowed, pending, denied, disabled, can_reply, extra_rights}, "inbox": {pending, held, parked},
- *    "media": {pending, failed, too_large, previews}, "last_update_at"}
+ *    "connections": {allowed, pending, denied, disabled, allowed_off, can_reply, extra_rights}, "inbox": {pending, held, parked},
+ *    "media": {pending, failed, too_large, previews}, "last_update_at", "held_days"}
  *
  * bot / webhook come from the Bot API (getMe hourly, getWebhookInfo every 5 minutes) and are null until a call
  * succeeded. A failed call keeps the last values and sets webhook.error_kind (AUTH = the token is refused); before any
  * success the webhook object then carries only error_kind. Telegram keeps the last delivery error for good, so it is
  * shown only while no update has arrived since it happened. Business accounts are counted once each (allowed, pending
  * = waiting for a decision - `sudo g9crm tg status` → `sudo g9crm tg allow <사용자 ID>` - with a connection that is on,
- * denied); disabled, can_reply and extra_rights count connections. inbox.held counts rows waiting for that decision (or
- * for the Bot API to know their connection); a row deferred through a Bot API outage is pending. media.previews (kit
- * 0.12.11) counts the screen copies of customers' images held now (crm_message_previews, kept 14 days).
+ * denied, and - kit 0.12.11 review - allowed_off: allowed accounts none of whose connections is on, the company
+ * account's connection switched off, the only off connections that need a hand); disabled, can_reply and extra_rights
+ * count connections (disabled every one that is off - a stranger who connected the public bot and left, an old
+ * connection: information only). inbox.held counts rows waiting for that decision (or for the Bot API to know their
+ * connection); a row deferred through a Bot API outage is pending. media.previews (kit 0.12.11) counts the screen
+ * copies of customers' images held now (crm_message_previews, kept 14 days). held_days (kit 0.12.11 review) is the
+ * worker's TG_HELD_DAYS: held rows are deleted that long after they were held.
  *
  * Kit 0.12.11: readers besides g9crm - `crm tg-status` (its 수신 점검) and the bucket bridge (summary.json
  * telegram_receive) - read it with readTgStatusFile from CRM_TG_STATUS_FILE, by default the worker unit's path.
@@ -74,6 +78,8 @@ export interface TgConnectionCounts {
   pending: number;
   denied: number;
   disabled: number;
+  /** Kit 0.12.11 review: allowed accounts with no connection that is on (the company account's connection is off - nothing comes). */
+  allowed_off: number;
   can_reply: number;
   extra_rights: number;
 }
@@ -86,17 +92,21 @@ export interface TgStatusFile {
   inbox: { pending: number; held: number; parked: number };
   media: { pending: number; failed: number; too_large: number; previews: number };
   last_update_at: string | null;
+  /** The worker's TG_HELD_DAYS (kit 0.12.11 review); null when the writer did not say. */
+  held_days: number | null;
 }
 
 /** Business accounts and connections by state (see the module comment). */
 export function connectionCounts(conns: readonly TgConnectionWithOwner[]): TgConnectionCounts {
   const owners = (status: TgConnectionWithOwner["owner_status"], pred: (c: TgConnectionWithOwner) => boolean) =>
     new Set(conns.filter((c) => c.owner_status === status && pred(c)).map((c) => c.owner_user_id)).size;
+  const allowedOn = owners("allowed", (c) => c.is_enabled);
   return {
-    allowed: owners("allowed", (c) => c.is_enabled),
+    allowed: allowedOn,
     pending: owners("pending", (c) => c.is_enabled),
     denied: owners("denied", () => true),
     disabled: conns.filter((c) => !c.is_enabled && c.owner_status !== "denied").length,
+    allowed_off: owners("allowed", () => true) - allowedOn,
     can_reply: conns.filter((c) => c.is_enabled && c.owner_status === "allowed" && c.rights.can_reply === true).length,
     extra_rights: conns.filter((c) => c.is_enabled && c.owner_status !== "denied" && extraRights(grantedRights(c.rights)).length > 0).length,
   };
@@ -206,8 +216,8 @@ export class TgRemoteStatus {
   }
 }
 
-/** The file's content: the database counts now and the remote facts as last fetched. */
-export async function buildTgStatus(tg: TelegramRepository, remote: Pick<TgRemoteStatus, "bot" | "webhook"> | null, now: Date): Promise<TgStatusFile> {
+/** The file's content: the database counts now and the remote facts as last fetched; `heldDays` the worker's TG_HELD_DAYS. */
+export async function buildTgStatus(tg: TelegramRepository, remote: Pick<TgRemoteStatus, "bot" | "webhook"> | null, now: Date, opts: { heldDays?: number | null } = {}): Promise<TgStatusFile> {
   const inbox = await tg.tgInboxCounts();
   const media = await tg.mediaCounts();
   const lastUpdateAt = await tg.lastUpdateAt();
@@ -224,6 +234,7 @@ export async function buildTgStatus(tg: TelegramRepository, remote: Pick<TgRemot
     inbox: { pending: inbox.pending, held: inbox.held, parked: inbox.parked },
     media: { pending: media.pending, failed: media.failed, too_large: media.too_large, previews: await new MessagePreviewRepository(tg.db).count() },
     last_update_at: lastUpdateAt,
+    held_days: opts.heldDays ?? null,
   };
 }
 

@@ -101,7 +101,7 @@ describe("state export", () => {
       // kit 0.12.11: no Telegram on this VM yet (no worker file read here)
       telegram_receive: {
         worker: "none", worker_at: null, bot_ok: null, business_mode: null, webhook: null, webhook_error_at: null, api_error: null,
-        connections: { allowed: 0, pending: 0, disabled: 0 }, held: 0, parked: 0, last_update_at: null, media_failed: 0, missed_chats: null,
+        connections: { allowed: 0, pending: 0, disabled: 0, allowed_off: 0 }, held: 0, held_days: null, parked: 0, last_update_at: null, media_failed: 0, missed_chats: null,
       },
     });
     expect(state.messages.days).toBe(14);
@@ -140,7 +140,7 @@ describe("state export", () => {
       const receive = async () => (await buildCloudState(db, { now: () => NOW, tgStatusFile: file })).summary.telegram_receive!;
       const NONE = {
         worker: "none", worker_at: null, bot_ok: null, business_mode: null, webhook: null, webhook_error_at: null, api_error: null,
-        connections: { allowed: 0, pending: 0, disabled: 0 }, held: 0, parked: 0, last_update_at: null, media_failed: 0, missed_chats: null,
+        connections: { allowed: 0, pending: 0, disabled: 0, allowed_off: 0 }, held: 0, held_days: null, parked: 0, last_update_at: null, media_failed: 0, missed_chats: null,
       };
       // no file (no bot token yet, or the worker is starting)
       expect(await receive()).toEqual(NONE);
@@ -168,16 +168,17 @@ describe("state export", () => {
           at: NOW.toISOString(),
           bot: { username: "g9_example_bot", business: true },
           webhook: { set: true, ours: true, pending: 4, last_error_at: "2026-10-11T02:45:00.000Z", last_error: "Wrong response from the webhook: 502 Bad Gateway https://relay-test.example.run.app/x", error_kind: null },
-          connections: { allowed: 9, pending: 9, denied: 9, disabled: 9, can_reply: 0, extra_rights: 0 },
-          inbox: { pending: 9, held: 9, parked: 9 }, media: { pending: 9, failed: 9, too_large: 9 }, last_update_at: "2020-01-01T00:00:00.000Z",
+          connections: { allowed: 9, pending: 9, denied: 9, disabled: 9, allowed_off: 9, can_reply: 0, extra_rights: 0 },
+          inbox: { pending: 9, held: 9, parked: 9 }, media: { pending: 9, failed: 9, too_large: 9 }, last_update_at: "2020-01-01T00:00:00.000Z", held_days: 7,
           ...over,
         }));
       worker();
       const r = await receive();
-      // the counts from the database (not the file's), Telegram's facts from the file
+      // the counts from the database (not the file's), Telegram's facts and the worker's TG_HELD_DAYS from the file; the
+      // company account's old connection is off next to one that is on: no allowed account without a connection on
       expect(r).toEqual({
         worker: "ok", worker_at: null, bot_ok: true, business_mode: true, webhook: "ok", webhook_error_at: "2026-10-11T02:45:00.000Z", api_error: null,
-        connections: { allowed: 1, pending: 1, disabled: 1 }, held: 2, parked: 1, last_update_at: "2026-10-11T02:43:00.000Z", media_failed: 1, missed_chats: 2,
+        connections: { allowed: 1, pending: 1, disabled: 1, allowed_off: 0 }, held: 2, held_days: 7, parked: 1, last_update_at: "2026-10-11T02:43:00.000Z", media_failed: 1, missed_chats: 2,
       });
       const text = JSON.stringify(r);
       for (const x of ["g9_example_bot", "relay-test", "502", "Bad Gateway", String(SEED_TG.owner_user_id), String(SEED_TG.user_id), "7000000002", "test-conn", "test-uniq"]) expect(text, x).not.toContain(x);
@@ -204,7 +205,12 @@ describe("state export", () => {
       worker({ at: stopped });
       expect(await receive()).toMatchObject({ worker: "stale", worker_at: stopped, bot_ok: null, business_mode: null, webhook: null, webhook_error_at: null });
       writeFileSync(file, "{not json");
-      expect(await receive()).toMatchObject({ worker: "none", worker_at: null, held: 2 });
+      expect(await receive()).toMatchObject({ worker: "none", worker_at: null, held: 2, held_days: null });
+      // (review) the company account switched its connection off: the allowed account has none on - and a worker file of
+      // another shape gives no TG_HELD_DAYS
+      worker({ held_days: "7" });
+      await tg.upsertConnection({ connection_id: "test-conn-mine", owner_user_id: SEED_TG.owner_user_id, is_enabled: false });
+      expect(await receive()).toMatchObject({ connections: { allowed: 0, pending: 1, disabled: 2, allowed_off: 1 }, held_days: null });
       // the session's count only while its row is fresh
       await db.query(`UPDATE crm_tg_account_status SET data = data || '{"at": "${new Date(NOW.getTime() - TG_STATUS_STALE_MS).toISOString()}"}'::jsonb`);
       expect((await receive()).missed_chats).toBeNull();
@@ -2363,12 +2369,12 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
     const state = await buildCloudState(db, { now: () => NOW });
     const m = (id: string) => state.messages.messages.find((x) => x.message_id === id)!;
     expect(m(media.photo)).toMatchObject({ kind: "image", text_redacted: "engine bay, as asked", media: [{ idx: 0, kind: "image", mime_type: "image/jpeg", size: 1_288_490, filename_redacted: null, state: "stored", preview: true }] });
-    expect(m(media.pending).media).toEqual([{ idx: 0, kind: "image", mime_type: "image/jpeg", size: 180_000, filename_redacted: null, state: "pending", preview: false }]);
+    expect(m(media.pending).media).toEqual([{ idx: 0, kind: "image", mime_type: "image/jpeg", size: 180_000, filename_redacted: null, state: "pending", preview: false, preview_small: false }]);
     // the file name with the customer's names masked, as a text is
-    expect(m(media.scan).media).toEqual([{ idx: 0, kind: "document", mime_type: "image/png", size: 2_400_000, filename_redacted: "[NAME] [NAME] passport.png", state: "stored", preview: true }]);
-    expect(m(media.big).media).toEqual([{ idx: 0, kind: "document", mime_type: "application/pdf", size: 25_000_000, filename_redacted: "price_list.pdf", state: "too_large", preview: false }]);
+    expect(m(media.scan).media).toEqual([{ idx: 0, kind: "document", mime_type: "image/png", size: 2_400_000, filename_redacted: "[NAME] [NAME] passport.png", state: "stored", preview: true, preview_small: true }]);
+    expect(m(media.big).media).toEqual([{ idx: 0, kind: "document", mime_type: "application/pdf", size: 25_000_000, filename_redacted: "price_list.pdf", state: "too_large", preview: false, preview_small: false }]);
     expect(m(media.echo)).toMatchObject({ direction: "echo", media: [{ kind: "image", state: "skipped", preview: false }] });
-    expect(m(wa).media).toEqual([{ idx: 0, kind: "image", mime_type: "image/jpeg", size: null, filename_redacted: null, state: null, preview: false }]);
+    expect(m(wa).media).toEqual([{ idx: 0, kind: "image", mime_type: "image/jpeg", size: null, filename_redacted: null, state: null, preview: false, preview_small: false }]);
     // a message without attachments: null
     expect(m(inbound).media).toBeNull();
     expect(state.messages.messages.every((x) => x.media === null || (Array.isArray(x.media) && x.media.length > 0))).toBe(true);

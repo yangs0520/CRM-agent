@@ -2,7 +2,7 @@
  * messages.json's media (kit 0.12.11 ②, owner 2026-10-26 "고객이 송부한 사진 이미지 또는 문자 이미지 CRM 대화창 확인 불가"): what
  * the screen draws under a message's text - one entry per attachment of crm_messages.media, in its order:
  *
- *   {idx, kind, mime_type, size, filename_redacted, state, preview}
+ *   {idx, kind, mime_type, size, filename_redacted, state, preview, preview_small}
  *
  * kind as stored (image, video, gif, audio, document, sticker); mime_type the declared type; size the stored file's
  * bytes, else the size the sender's app declared; filename_redacted the file name with personal data masked like the
@@ -10,8 +10,9 @@
  * the file is (Telegram's download queue, crm_tg_media: stored · pending · too_large · failed · skipped - the company's
  * own attachments are skipped, metadata only), null on a channel that downloads nothing (WhatsApp keeps Meta's media id
  * only, a chat export marks files omitted); preview true when a screen copy exists (crm_message_previews - customers'
- * images only, kept 14 days), read by [사진 보기] (Code.gs getMediaPreview, the web API's media-preview). Never a file
- * id, a Meta media id, a sha256, an object name or a path.
+ * images only, kept 14 days), read by [사진 보기] (Code.gs getMediaPreview, the web API's media-preview); preview_small
+ * (kit 0.12.11 review) when that copy is only the thumbnail Telegram made of a larger image file (at most 320 px - the
+ * screen says the original is on Telegram). Never a file id, a Meta media id, a sha256, an object name or a path.
  */
 import { redactForLabeling } from "../messages/dataset.js";
 import type { Db } from "../storage/db.js";
@@ -31,6 +32,8 @@ export interface CloudMessageMedia {
   state: CloudMediaState | null;
   /** A screen copy exists: the screen's [사진 보기] reads it (approvers and staff). */
   preview: boolean;
+  /** The copy is only the file's small thumbnail (a larger image file - the original is on Telegram). */
+  preview_small: boolean;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -66,6 +69,7 @@ export async function messageMediaOf<T extends Pick<StoredMessage, "message_id" 
         filename_redacted: filename,
         state: q && STATES.has(q.status) ? (q.status as CloudMediaState) : null,
         preview: previews.has(key),
+        preview_small: previews.get(key) === "thumbnail",
       });
     });
     if (items.length) out.set(m.message_id, items);

@@ -424,7 +424,7 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
     // kit 0.12.11: Telegram receive as the VM exports it (cloud/tg-receive.ts) - all well
     telegram_receive: {
       worker: "ok" as const, worker_at: null, bot_ok: true, business_mode: true, webhook: "ok" as const, webhook_error_at: null, api_error: null,
-      connections: { allowed: 1, pending: 0, disabled: 0 }, held: 0, parked: 0, last_update_at: at(5), media_failed: 0, missed_chats: 0,
+      connections: { allowed: 1, pending: 0, disabled: 0, allowed_off: 0 }, held: 0, held_days: 7, parked: 0, last_update_at: at(5), media_failed: 0, missed_chats: 0,
     },
   } satisfies CloudSummary;
   const input = (over: Partial<CloudInquiryInput> = {}): CloudInquiryInput => ({
@@ -644,7 +644,7 @@ function mediaState(now = FIXTURE_NOW): CloudState {
   const st = telegramState(now);
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
   const tg = st.messages.messages.find((m) => m.message_id === "msg-104")!.customer;
-  const item = (o: Partial<NonNullable<CloudMessage["media"]>[number]>) => ({ idx: 0, kind: "image", mime_type: "image/jpeg", size: 1_288_490, filename_redacted: null, state: "stored" as const, preview: false, ...o });
+  const item = (o: Partial<NonNullable<CloudMessage["media"]>[number]>) => ({ idx: 0, kind: "image", mime_type: "image/jpeg", size: 1_288_490, filename_redacted: null, state: "stored" as const, preview: false, preview_small: false, ...o });
   const msg = (id: string, minAgo: number, direction: string, kind: string, text: string | null, media: NonNullable<CloudMessage["media"]>, over: Partial<CloudMessage> = {}): CloudMessage => ({
     message_id: id, at: at(minAgo), direction, source: "live", channel: "telegram", customer: tg, kind, text_redacted: text, labels: [], state: direction === "in" ? "open" : "done",
     edited: false, deleted: false, sender: direction === "echo" ? "staff" : null, origin: null, dispatch_id: null, inquiry_id: null, inquiry_no: null, stage: null, media, ...over,
@@ -652,11 +652,13 @@ function mediaState(now = FIXTURE_NOW): CloudState {
   const extra = [
     msg(MEDIA_IDS.photo, 3, "in", "image", "engine bay, as asked", [item({ preview: true })], { labels: [{ label: "file.photo", source: "rules", confidence: 0.8 }] }),
     msg(MEDIA_IDS.pending, 7, "in", "image", null, [item({ size: 180_000, state: "pending" })]),
-    msg(MEDIA_IDS.scan, 9, "in", "document", null, [item({ kind: "document", mime_type: "image/png", size: 2_400_000, filename_redacted: "[NAME] [NAME] passport.png", preview: true })]),
+    msg(MEDIA_IDS.scan, 9, "in", "document", null, [item({ kind: "document", mime_type: "image/png", size: 2_400_000, filename_redacted: "[NAME] [NAME] passport.png", preview: true, preview_small: true })]),
     msg(MEDIA_IDS.big, 10, "in", "document", "price list", [item({ kind: "document", mime_type: "application/pdf", size: 25_000_000, filename_redacted: "price_list.pdf", state: "too_large" })]),
     msg(MEDIA_IDS.echo, 11, "echo", "image", null, [item({ size: 90_000, state: "skipped" })]),
     msg(MEDIA_IDS.bad, 12, "in", "image", null, [item({ size: 1000, preview: true })]),
     msg(MEDIA_IDS.gone, 13, "in", "image", null, [item({ size: 1000, preview: true })]),
+    // kit 0.12.11 review: a button reply (WhatsApp's interactive / button kinds carry text) - its text alone in lists and the log
+    msg("M-00000000000000b7", 14, "in", "interactive", "Yes, send the photos", [], { media: null }),
   ];
   return { ...st, messages: { ...st.messages, messages: [...extra, ...st.messages.messages] } };
 }
@@ -2365,9 +2367,11 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const order = await page.locator("#tab-summary .card h3").allTextContents();
       expect(order.indexOf("Telegram 받기 (고객 메시지)")).toBe(order.indexOf("현황") + 1);
 
-      // everything that can go wrong at once
+      // everything that can go wrong at once - (review) the off connections are a stranger's (no allowed account has
+      // none on): information; the attachments that failed are an all-time count: information; held updates go after
+      // the worker's TG_HELD_DAYS
       await put({
-        business_mode: false, webhook_error_at: "2026-10-11T02:30:00.000Z", connections: { allowed: 0, pending: 1, disabled: 2 }, held: 3, parked: 1, last_update_at: null, missed_chats: 4, media_failed: 2,
+        business_mode: false, webhook_error_at: "2026-10-11T02:30:00.000Z", connections: { allowed: 0, pending: 1, disabled: 2, allowed_off: 0 }, held: 3, held_days: 10, parked: 1, last_update_at: null, missed_chats: 4, media_failed: 2,
       });
       const ALLOW = "VM 에서 sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>";
       expect(await rows()).toEqual([
@@ -2376,21 +2380,39 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
         "웹훅: !! 전달 실패 2026-10-11 11:30 뒤 받은 것 없음 — VM 에서 sudo g9crm log tg-webhook",
         `회사 계정 연결: !! 허용된 연결 없음 — ${ALLOW}`,
         `허용 대기: !! 1개 계정 — ${ALLOW}`,
-        "꺼진 연결: !! 2개 — Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기",
-        `보류 (허용 전): !! 3건 — 7일 지나면 지움 — ${ALLOW}`,
+        "꺼진 연결: 2개",
+        `보류 (허용 전): !! 3건 — 10일 지나면 지움 — ${ALLOW}`,
         "처리 못 한 업데이트: !! 1건 — VM 에서 sudo g9crm log tg-worker",
         "마지막 수신: !! 아직 없음 — 다른 계정에서 회사 계정으로 시험 메시지 → VM 에서 sudo g9crm tg status",
         "받지 못한 고객 대화: !! Business 봇이 받지 못한 고객 대화 4개 — 챗봇 대화 범위(모든 1:1 대화)를 확인하세요",
-        "첨부 받기 실패: !! 2건 — VM 에서 sudo g9crm tg media-retry",
+        "첨부 받기 실패: 2건 (전체 기간) — 다시 받기: VM 에서 sudo g9crm tg media-retry",
       ]);
-      expect(await card().locator("dd.bad").count()).toBe(10);
+      expect(await card().locator("dd.bad").count()).toBe(8);
+      expect(await card().locator('dd[data-tgr="disabled"]').getAttribute("class")).toBeNull();
+      expect(await card().locator('dd[data-tgr="media"]').getAttribute("class")).toBeNull();
       expect(await card().locator('dd[data-tgr="missed"]').getAttribute("class")).toBe("bad");
       expect(await card().locator('[data-tgr="hint"]').textContent()).toBe(
         "차례대로 점검: VM 에서 sudo g9crm tg status 의 [수신 점검]. 챗봇 설정 — 대화 범위: '모든 1:1 대화'(제외 목록) — 개인 대화만 '제외'에 추가. '선택한 대화만'은 쓰지 않음. 권한: 모두 끔(잠겨 켜진 항목은 그대로).",
       );
       expect(await noHorizontalScroll(page)).toBe(true);
+      // (review) the company account (allowed) switched its connection off: that is the '!!' - one row, the fix is to
+      // switch it on again; a second allowed account still on: its own row; a worker that did not say its TG_HELD_DAYS
+      await put({ connections: { allowed: 0, pending: 0, disabled: 1, allowed_off: 1 }, held: 2, held_days: null });
+      let r0 = await rows();
+      expect(r0).toContain("회사 계정 연결: !! 꺼짐 (허용한 계정 1) — 회사 계정의 Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기");
+      expect(r0).toContain("꺼진 연결: 1개");
+      expect(r0).toContain(`보류 (허용 전): !! 2건 — 허용하지 않으면 지움 — ${ALLOW}`);
+      expect(r0.some((l: string) => l.startsWith("꺼진 회사 계정 연결"))).toBe(false);
+      await put({ connections: { allowed: 1, pending: 0, disabled: 1, allowed_off: 1 } });
+      r0 = await rows();
+      expect(r0).toContain("회사 계정 연결: 허용 1");
+      expect(r0).toContain("꺼진 회사 계정 연결: !! 1개 계정 — 회사 계정의 Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기");
+      // a VM before the review sends no allowed_off: its off connections are information
+      await put({ connections: { allowed: 1, pending: 0, disabled: 3 } });
+      expect(await card().locator('dd[data-tgr="disabled"]').textContent()).toBe("3개");
+      expect(await card().locator("dd.bad").count()).toBe(0);
       // no account connected yet (the chatbot step), another program's webhook, a token Telegram refuses
-      await put({ connections: { allowed: 0, pending: 0, disabled: 0 }, webhook: "other", bot_ok: false, api_error: "AUTH" });
+      await put({ connections: { allowed: 0, pending: 0, disabled: 0, allowed_off: 0 }, webhook: "other", bot_ok: false, api_error: "AUTH" });
       const r1 = await rows();
       expect(r1).toContain("봇: !! 토큰이 거절됨 — @BotFather 에서 토큰 확인 → VM 에서 sudo g9crm cred set telegram");
       expect(r1).toContain("웹훅: !! 다른 주소에 걸려 있음 — VM 에서 sudo g9crm tg status");
@@ -2403,7 +2425,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await put({ worker: "none", bot_ok: null, business_mode: null, webhook: null });
       expect((await rows())[0]).toBe("받기 작업 (tg-worker): !! 상태 파일 없음 (꺼져 있거나 시작 중) — VM 에서 sudo g9crm log tg-worker");
       // nothing set up yet (no bot token): that one row
-      await put({ worker: "none", bot_ok: null, business_mode: null, webhook: null, connections: { allowed: 0, pending: 0, disabled: 0 }, last_update_at: null, missed_chats: null });
+      await put({ worker: "none", bot_ok: null, business_mode: null, webhook: null, connections: { allowed: 0, pending: 0, disabled: 0, allowed_off: 0 }, last_update_at: null, missed_chats: null });
       expect(await rows()).toEqual(["받기 작업 (tg-worker): !! 꺼짐 — 봇 토큰 없음 — VM 에서 sudo g9crm cred set telegram"]);
       // the session's count not known: no row
       await put({ missed_chats: null });
@@ -3375,7 +3397,9 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await row(MEDIA_IDS.photo).waitFor();
       expect(await row(MEDIA_IDS.photo).locator(".bubble").innerText()).toMatch(/^engine bay, as asked\s+사진 보기\s+사진 · 1\.2 MB · 저장됨$/u);
       expect(await row(MEDIA_IDS.pending).locator(".bubble").innerText()).toBe("사진 · 176 KB · 받는 중");
-      expect(await row(MEDIA_IDS.scan).locator(".att-meta").innerText()).toBe("문서 · [NAME] [NAME] passport.png · 2.3 MB · 저장됨");
+      // kit 0.12.11 review: a larger image file's copy is only Telegram's thumbnail - the tile says so
+      expect(await row(MEDIA_IDS.scan).locator(".att-meta").allInnerTexts()).toEqual(["문서 · [NAME] [NAME] passport.png · 2.3 MB · 저장됨", "작은 미리 보기(큰 그림 파일) — 원본은 Telegram 에서"]);
+      expect(await row(MEDIA_IDS.photo).locator("[data-att-small]").count()).toBe(0);
       expect(await row(MEDIA_IDS.big).locator(".bubble").innerText()).toMatch(/^price list\s+문서 · price_list\.pdf · 23\.8 MB · 20MB 넘음\(Telegram 에서 보기\)$/u);
       expect(await row(MEDIA_IDS.echo).locator(".att-chip").innerText()).toBe("사진 · 88 KB · 기록만(회사 계정이 보낸 첨부)");
       expect(await row(MEDIA_IDS.big).locator(".att-chip").getAttribute("data-att-state")).toBe("too_large");
@@ -3421,6 +3445,8 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(texts).toContain("사진 · engine bay, as asked");
       expect(texts).toContain("문서 · price list");
       expect(texts).toContain("(사진)");
+      expect(texts).toContain("Yes, send the photos");
+      expect(texts.some((t) => /interactive/u.test(t))).toBe(false);
       expect(await noHorizontalScroll(page)).toBe(true);
       expect(problems).toEqual([]);
     } finally {

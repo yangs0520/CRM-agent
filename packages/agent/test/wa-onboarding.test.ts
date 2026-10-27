@@ -439,10 +439,10 @@ describe("privacy page", () => {
       expect(html.slice(en), s).toContain(s);
     }
     // kit 0.12.11 ②: a photo's smaller screen copy for staff on the CRM screen, deleted after 14 days - in what is received and in the retention
-    expect(koTg).toContain("고객이 보낸 사진은 담당자가 CRM 화면에서 눌러서 볼 수 있도록 작게 줄인 화면용 사본을 함께 만들고, 이 사본은 14일 뒤 지웁니다");
-    expect(enTg).toContain("For photos you send, a smaller screen copy is also made so that our staff can open it on the CRM screen; that copy is deleted after 14 days");
-    expect(html.slice(html.indexOf("보관 기간"), html.indexOf("정보 주체의 권리"))).toContain("<li>사진의 화면용 사본은 14일 뒤 지웁니다.</li>");
-    expect(html.slice(html.indexOf("How long we keep it"), html.indexOf("Your rights"))).toContain("<li>Screen copies of photos are deleted after 14 days.</li>");
+    expect(koTg).toContain("고객이 보낸 사진 · 그림 파일은 담당자(승인자 · 직원)가 CRM 화면에서 눌러서 볼 수 있도록 600KB 이하의 화면용 사본(파일이 작으면 그 파일 그대로, 크면 Telegram 이 만든 작은 크기)을 함께 만들고, 이 사본은 14일 뒤 지웁니다");
+    expect(enTg).toContain("For photos and image files you send, a screen copy of at most 600 KB is also made (the file itself when it is that small, otherwise a smaller size made by Telegram) so that our staff can open it on the CRM screen; that copy is deleted after 14 days");
+    expect(html.slice(html.indexOf("보관 기간"), html.indexOf("정보 주체의 권리"))).toContain("<li>사진 · 그림 파일의 화면용 사본은 14일 뒤 지웁니다.</li>");
+    expect(html.slice(html.indexOf("How long we keep it"), html.indexOf("Your rights"))).toContain("<li>Screen copies of photos and image files are deleted after 14 days.</li>");
   });
 
   it("the company Telegram account (kit 0.10.0): its contact list read to match buyers, only matched entries kept, only staff-approved messages sent - Korean and English", () => {

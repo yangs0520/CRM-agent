@@ -1972,12 +1972,14 @@ body.role-viewer [data-act="media-preview"] { display: none; }
   var PREVIEW_GONE = '사진 사본이 없습니다 — 14일이 지났거나 아직 만들지 못했습니다 (원본은 Telegram 에서)';
   var PREVIEW_BAD = '사진을 읽지 못했습니다 — VM 사본의 형식이 아닙니다';
   var PREVIEW_NOTE = '화면 사본(14일 보관) — 내려받거나 다른 곳에 올리지 마세요. 원본은 Telegram 에서';
+  var PREVIEW_SMALL = '작은 미리 보기(큰 그림 파일) — 원본은 Telegram 에서';
   var PV = { cache: {}, order: [], queue: [], busy: 0, meta: {} };
-  /* a message as one line: its text, or '(사진)' without one - an attachment's caption after its kind ('사진 · …') */
+  /* a message as one line: its text, or '(사진)' without one - an attachment's caption after its kind ('사진 · …'); the
+     kind only for a media kind (kit 0.12.11 review - a WhatsApp button reply's or a system message's text stays as it is) */
   function msgLine(x, first) {
     var t = str(x.text_redacted), k = KIND_NAME[x.kind] || str(x.kind) || '내용 없음';
     if (first) t = t.split('\n')[0];
-    return !t ? '(' + k + ')' : x.kind && x.kind !== 'text' ? k + ' · ' + t : t;
+    return !t ? '(' + k + ')' : own(MEDIA_KIND, str(x.kind)) ? k + ' · ' + t : t;
   }
   function msgMedia(x) {
     return arr(x && x.media).filter(function (m) { return m && typeof m === 'object' && num(m.idx) !== null && Math.floor(m.idx) === m.idx && m.idx >= 0 && m.idx <= 9; });
@@ -2017,6 +2019,8 @@ body.role-viewer [data-act="media-preview"] { display: none; }
         [icon('image'), loading ? '불러오는 중' : c && c.status === 'fail' ? '다시 보기' : '사진 보기']));
     }
     tile.appendChild(h('span', { class: 'att-meta' + (c && c.status === 'fail' ? ' fail' : ''), text: c && c.status === 'fail' ? c.error : mediaText(x, m) }));
+    // kit 0.12.11 review: a larger image file's copy is only Telegram's small thumbnail - the original is on Telegram
+    if (m.preview_small === true) tile.appendChild(h('span', { class: 'att-meta', 'data-att-small': '', text: PREVIEW_SMALL }));
   }
   function previewLoad(id, idx) {
     var key = id + ':' + idx, c = PV.cache[key];
@@ -5802,14 +5806,17 @@ body.role-viewer [data-act="media-preview"] { display: none; }
 
   /* kit 0.12.11: 요약 › Telegram 받기 (summary.json telegram_receive - owner 2026-10-26 ② "고객 메세지 수신 불가"): whether
      customers' Telegram messages can reach the CRM, a '!!' row with what to do on the VM for each problem (the order of
-     sudo g9crm tg status 의 [수신 점검]); a VM before 0.12.11 sends none - no card */
+     sudo g9crm tg status 의 [수신 점검]); a VM before 0.12.11 sends none - no card. Review: connections off are information
+     unless an allowed (company) account has none on (connections.allowed_off); attachments that failed are an all-time
+     count - information; held updates go after the worker's TG_HELD_DAYS (held_days - no number when unknown) */
   var TG_CHAT_SCOPE = "챗봇 설정 — 대화 범위: '모든 1:1 대화'(제외 목록) — 개인 대화만 '제외'에 추가. '선택한 대화만'은 쓰지 않음. 권한: 모두 끔(잠겨 켜진 항목은 그대로).";
   function tgReceiveCard(s) {
     var r = s && s.telegram_receive && typeof s.telegram_receive === 'object' ? s.telegram_receive : null;
     if (!r) return null;
     var c = r.connections && typeof r.connections === 'object' ? r.connections : {}, rows = [], bad = 0;
-    var allowed = num(c.allowed) || 0, pending = num(c.pending) || 0, disabled = num(c.disabled) || 0;
-    var held = num(r.held) || 0, parked = num(r.parked) || 0, failed = num(r.media_failed) || 0, missed = num(r.missed_chats);
+    var allowed = num(c.allowed) || 0, pending = num(c.pending) || 0, disabled = num(c.disabled) || 0, allowedOff = num(c.allowed_off) || 0;
+    var held = num(r.held) || 0, parked = num(r.parked) || 0, failed = num(r.media_failed) || 0, missed = num(r.missed_chats), heldDays = num(r.held_days);
+    var ON_AGAIN = '회사 계정의 Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기';
     var ALLOW = 'VM 에서 sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>';
     function row(key, k, v, fix) {
       if (fix) bad += 1;
@@ -5833,18 +5840,22 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     else if (r.webhook === 'other') row('webhook', '웹훅', '다른 주소에 걸려 있음', 'VM 에서 sudo g9crm tg status');
     else if (r.webhook_error_at) row('webhook', '웹훅', '전달 실패 ' + kst(r.webhook_error_at, true) + ' 뒤 받은 것 없음', 'VM 에서 sudo g9crm log tg-webhook');
     else row('webhook', '웹훅', r.webhook === 'ok' ? '이 CRM 주소로 등록됨' : '확인 전');
-    if (!allowed) row('allowed', '회사 계정 연결', '허용된 연결 없음', pending ? ALLOW : '회사 계정 앱 › 설정 › Telegram Business › 챗봇 연결 → ' + ALLOW);
+    if (!allowed && allowedOff) row('allowed', '회사 계정 연결', '꺼짐 (허용한 계정 ' + allowedOff + ')', ON_AGAIN);
+    else if (!allowed) row('allowed', '회사 계정 연결', '허용된 연결 없음', pending ? ALLOW : '회사 계정 앱 › 설정 › Telegram Business › 챗봇 연결 → ' + ALLOW);
     else row('allowed', '회사 계정 연결', '허용 ' + allowed);
+    if (allowed && allowedOff) row('allowed-off', '꺼진 회사 계정 연결', allowedOff + '개 계정', ON_AGAIN);
     if (pending) row('pending', '허용 대기', pending + '개 계정', ALLOW);
-    if (disabled) row('disabled', '꺼진 연결', disabled + '개', 'Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기');
-    if (held) row('held', '보류 (허용 전)', held + '건 — 7일 지나면 지움', ALLOW);
+    // a stranger's connection switched off, an old one: information only
+    if (disabled) row('disabled', '꺼진 연결', disabled + '개');
+    if (held) row('held', '보류 (허용 전)', held + '건 — ' + (heldDays !== null && heldDays > 0 ? heldDays + '일 지나면 지움' : '허용하지 않으면 지움'), ALLOW);
     if (parked) row('parked', '처리 못 한 업데이트', parked + '건', 'VM 에서 sudo g9crm log tg-worker');
     if (r.last_update_at) row('last', '마지막 수신', kst(r.last_update_at, true));
     else row('last', '마지막 수신', '아직 없음', '다른 계정에서 회사 계정으로 시험 메시지 → VM 에서 sudo g9crm tg status');
     // the tg-user service's check (every 30 minutes, while the bot is connected to its account): counts only
     if (missed != null && missed > 0) row('missed', '받지 못한 고객 대화', 'Business 봇이 받지 못한 고객 대화 ' + missed + '개', '챗봇 대화 범위(모든 1:1 대화)를 확인하세요');
     else if (missed === 0) row('missed', '받지 못한 고객 대화', '없음 (회사 계정 대화 목록 기준)');
-    if (failed) row('media', '첨부 받기 실패', failed + '건', 'VM 에서 sudo g9crm tg media-retry');
+    // all time (the rows stay with their messages): information, with the way to fetch them again
+    if (failed) row('media', '첨부 받기 실패', failed + '건 (전체 기간) — 다시 받기: VM 에서 sudo g9crm tg media-retry');
     return card();
   }
 

@@ -529,9 +529,13 @@ function receiveChecks(i: ReceiveCheckInput, now: Date): string[] {
   if (!conns.length) item("!!", "챗봇 연결", `${c.denied ? `거부한 계정뿐(${c.denied}) — ` : "없음: "}${nextConnect(me ? at(me.username) || undefined : undefined)}`);
   else item("✓", "챗봇 연결", `회사 계정 ${new Set(conns.map((x) => x.owner_user_id)).size} · 연결 ${conns.length}`);
 
+  // kit 0.12.11 review: only an allowed account none of whose connections is on needs a hand - a stranger who connected
+  // the public bot and switched it off, or an old connection next to one that is on, is information
   if (!conns.length) item("-", "연결 켜짐", "챗봇 연결 먼저");
-  else if (c.disabled > 0) item("!!", "연결 켜짐", `꺼진 연결 ${c.disabled}: Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기`);
-  else item("✓", "연결 켜짐", "꺼진 연결 없음");
+  else if (c.allowed_off > 0) item("!!", "연결 켜짐", `허용한 회사 계정의 연결이 꺼짐(${c.allowed_off}): 그 계정의 Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기`);
+  else if (!c.disabled) item("✓", "연결 켜짐", "꺼진 연결 없음");
+  else if (!owners("allowed")) item("-", "연결 켜짐", `꺼진 연결 ${c.disabled} — 허용한 회사 계정이 없어 회사 계정 것인지 모름(8. 허용 먼저)`);
+  else item("✓", "연결 켜짐", `허용한 회사 계정의 연결 켜짐 · 그 밖의 꺼진 연결 ${c.disabled}(고칠 것 없음)`);
 
   if (owners("allowed") > 0) item("✓", "허용", `허용한 회사 계정 ${owners("allowed")}`);
   else if (owners("pending") > 0) item("!!", "허용", `허용 대기 ${owners("pending")}: 위 [Telegram 회사 계정] 줄의 sudo g9crm tg allow <사용자 ID>`);

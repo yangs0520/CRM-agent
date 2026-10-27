@@ -1874,14 +1874,13 @@ describe("g9crm (G9CRM_LIB=1)", () => {
         last_update_at: null,
       });
       expect(lines("tg_link_status")).toEqual([
-        "[Telegram 연결] 봇 @g9_example_bot · 웹훅 등록됨(대기 3) · 회사 계정 허용 0 · 대기 1 · 보류 4 · 첨부 대기 1",
+        // kit 0.12.11 review: connections that are off, as information - none of them an allowed (company) account's
+        "[Telegram 연결] 봇 @g9_example_bot · 웹훅 등록됨(대기 3) · 회사 계정 허용 0 · 대기 1 · 꺼진 연결 2 · 보류 4 · 첨부 대기 1",
         "  마지막 수신 아직 없음",
         // kit 0.12.11 (owner 2026-10-26 ② "고객 메세지 수신 불가"): nothing is recorded without an allowed connection that is on
         "!! 허용된 Telegram 회사 계정 연결이 없습니다 — 챗봇 연결 · sudo g9crm tg allow",
         // never a bare `tg allow`: who is waiting first (anyone can connect the public bot), then the id
         "!! 허용 대기 중인 Telegram 계정 1 — sudo g9crm tg status 로 누구인지 확인 → sudo g9crm tg allow <사용자 ID> (모르는 계정은 tg deny <사용자 ID>)",
-        // kit 0.12.11: Telegram sends nothing over a connection switched off (the owner, "다른 세션 모두 종료", a lapsed subscription)
-        "!! 꺼진 연결 2 — Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기",
         "!! 웹훅 오류(10-15 10:02:03): Wrong response from the webhook: 502 Bad Gateway [2J x",
         "!! 봇 권한이 넓습니다 — 휴대폰 앱에서 권한을 끄세요",
         "!! Business Mode 꺼짐 — @BotFather › Bot Settings › Business Mode",
@@ -1906,13 +1905,21 @@ describe("g9crm (G9CRM_LIB=1)", () => {
         LAST,
         "!! Bot API 확인 실패(NETWORK) — sudo g9crm log tg-worker",
       ]);
-      // an allowed account whose only connection is off: nothing comes (allowed counts connections that are on)
-      status({ connections: { allowed: 0, pending: 0, denied: 0, disabled: 1, can_reply: 0, extra_rights: 0 } });
-      expect(lines("tg_link_status").slice(1)).toEqual([
+      // an allowed account whose only connection is off: nothing comes (allowed counts connections that are on) - kit 0.12.11:
+      // Telegram sends nothing over a connection switched off (the owner, "다른 세션 모두 종료", a lapsed subscription); one
+      // "!!" with the fix (switch it on again), not "connect · allow" as well
+      status({ connections: { allowed: 0, pending: 0, denied: 0, disabled: 1, allowed_off: 1, can_reply: 0, extra_rights: 0 } });
+      expect(lines("tg_link_status")).toEqual([
+        "[Telegram 연결] 봇 @g9_example_bot · 웹훅 정상(대기 0) · 회사 계정 허용 0 · 대기 0 · 꺼진 연결 1 · 보류 0 · 첨부 대기 0",
         LAST,
-        "!! 허용된 Telegram 회사 계정 연결이 없습니다 — 챗봇 연결 · sudo g9crm tg allow",
-        "!! 꺼진 연결 1 — Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기",
+        "!! 허용한 Telegram 회사 계정의 챗봇 연결이 꺼져 있습니다(1) — 그 계정의 Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기",
       ]);
+      // kit 0.12.11 review: a stranger who connected the public bot and switched it off, or the company account's old
+      // connection next to one that is on - information only (also from a worker file without allowed_off)
+      status({ connections: { allowed: 1, pending: 0, denied: 0, disabled: 2, allowed_off: 0, can_reply: 0, extra_rights: 0 } });
+      expect(lines("tg_link_status")).toEqual(["[Telegram 연결] 봇 @g9_example_bot · 웹훅 정상(대기 0) · 회사 계정 허용 1 · 대기 0 · 꺼진 연결 2 · 보류 0 · 첨부 대기 0", LAST]);
+      status({ connections: { allowed: 1, pending: 0, denied: 0, disabled: 1, can_reply: 0, extra_rights: 0 } });
+      expect(lines("tg_link_status").filter((l) => l.startsWith("!!"))).toEqual([]);
       // a time the file got wrong is never printed as it is
       status({ last_update_at: "not a time\u001b[2J" });
       expect(lines("tg_link_status")[1]).toBe("  마지막 수신 ?");

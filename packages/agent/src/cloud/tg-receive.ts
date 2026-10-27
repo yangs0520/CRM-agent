@@ -6,9 +6,12 @@
  * From the tg-worker's status file (telegram/status.ts readTgStatusFile - the bridge runs as the same user and reads
  * /run/g9-crm-tg-worker/status.json, 0644): whether the worker writes it, the bot's getMe and Business Mode, the
  * webhook's registration and Telegram's last delivery failure (its time only, while no update arrived after it) and the
- * kind of a failed Bot API call. From the database: the business accounts allowed / waiting and the connections that
- * are off, held and parked updates, the newest update, attachments that failed; and from the tg-user service's row the
- * customer chats the Business bot never delivered (telegram/user/status.ts missedChats) while that row is fresh.
+ * kind of a failed Bot API call, and (kit 0.12.11 review) the worker's TG_HELD_DAYS. From the database: the business
+ * accounts allowed / waiting, the connections that are off and the allowed accounts none of whose connections is on
+ * (only these need a hand - an off connection of a stranger who connected the public bot, or an old one, is
+ * information), held and parked updates, the newest update, attachments that failed (all time - information); and
+ * from the tg-user service's row the customer chats the Business bot never delivered (telegram/user/status.ts
+ * missedChats) while that row is fresh.
  *
  * Never the bot's username, the webhook's URL, Telegram's error text, a secret or anything of a customer. Nothing here
  * changes between passes unless the state does (the worker's own time only once it stopped), so summary.json is not
@@ -34,14 +37,19 @@ export interface CloudTelegramReceive {
   webhook_error_at: string | null;
   /** The kind of the worker's last failed Bot API call (AUTH, NETWORK, RATE …); null when its calls succeed. */
   api_error: string | null;
-  /** Business accounts allowed and waiting (with a connection that is on), connections that are off. */
-  connections: { allowed: number; pending: number; disabled: number };
-  /** Updates held for an account not allowed yet (deleted after 7 days), and updates the worker gave up on. */
+  /**
+   * Business accounts allowed and waiting (with a connection that is on), connections that are off (information), and
+   * (kit 0.12.11 review) allowed accounts with no connection that is on - the company account's connection is off.
+   */
+  connections: { allowed: number; pending: number; disabled: number; allowed_off: number };
+  /** Updates held for an account not allowed yet (deleted after held_days), and updates the worker gave up on. */
   held: number;
+  /** The worker's TG_HELD_DAYS from its status file (kit 0.12.11 review); null when not known (no fresh file, or an older worker). */
+  held_days: number | null;
   parked: number;
   /** When the newest webhook body arrived; null before any. */
   last_update_at: string | null;
-  /** Customers' attachments that could not be fetched (sudo g9crm tg media-retry). */
+  /** Customers' attachments that could not be fetched, all time (sudo g9crm tg media-retry) - information. */
   media_failed: number;
   /** Customer chats the Business bot never delivered (the tg-user service's check, every 30 minutes); null when not known. */
   missed_chats: number | null;
@@ -74,8 +82,9 @@ export async function buildTelegramReceive(db: Db, now: Date, opts: { statusFile
     webhook: wh && typeof wh.set === "boolean" ? (!wh.set ? "none" : wh.ours === true ? "ok" : "other") : null,
     webhook_error_at: wh?.last_error ? isoOrNull(wh.last_error_at) : null,
     api_error: kind,
-    connections: { allowed: count(c.allowed), pending: count(c.pending), disabled: count(c.disabled) },
+    connections: { allowed: count(c.allowed), pending: count(c.pending), disabled: count(c.disabled), allowed_off: count(c.allowed_off) },
     held: count(inbox.held),
+    held_days: typeof f?.held_days === "number" && Number.isInteger(f.held_days) && f.held_days >= 1 && f.held_days <= 365 ? f.held_days : null,
     parked: count(inbox.parked),
     last_update_at: await tg.lastUpdateAt(),
     media_failed: count(media.failed),
