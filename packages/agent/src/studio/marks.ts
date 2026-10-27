@@ -319,7 +319,8 @@ export class MarkFlow {
     if (!this.opts.publisher || this.hold) return out;
     const since = await this.marks.cutoff();
     if (!since) return out;
-    for (const d of await this.marks.dispatchesToMark(since, limit)) {
+    // kit 0.12.11: a Telegram send still inside its cancel window waits for the next pass (a cancelled one never comes)
+    for (const d of await this.marks.dispatchesToMark(since, limit, this.now().toISOString())) {
       const requestId = markRequestId(`crm-mark-dispatch:${d.dispatch_id}`);
       const refs = MARK_REF_RE.test(d.inquiry_id) && MARK_REF_RE.test(d.customer_id);
       if (!refs || !d.vehicles.some((v) => isMarkLotKey(v.lot_key))) {

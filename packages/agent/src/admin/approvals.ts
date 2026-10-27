@@ -12,6 +12,10 @@
  * gates, messages/gates.ts, run again on approval), with the ERP seller account's bank and last four
  * digits and, for 7 days after it changed between two ERP imports, the change in red (when, and the
  * old last four digits). The STUDIO approval key stays on the 웹 시안 page (./web-drafts.ts).
+ * Kit 0.12.11 (Q178 가): an approved Telegram message waits its cancel window (CRM_SEND_DELAY_SECONDS) before the tg-user
+ * sender takes it - 최근 결정 shows where each send is (보낼 차례 · 보내는 중 · 보냄 · 보내지 못함) and, while it waits,
+ * [보내기 취소] (who cancels, as the approver's name); a decision made by the dedicated address's [보내기] says
+ * "바로 보내기 — 전용 주소 로그인".
  * Same guards as the rest of the admin screen (the caller checks the Host header; every
  * form carries the CSRF token).
  */
@@ -22,7 +26,7 @@ import { digitsLast4, readSeller } from "../erp/buyers.js";
 import { DraftGateError, firstContacts } from "../messages/gates.js";
 import { PURPOSE_KO, type TemplatePurpose } from "../messages/templates.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
-import { ConsentWithdrawnError, SendUnavailableError, TG_SEND_REFUSED, WEB_RELEASE_SOURCE, type DispatchApprovals } from "../v6/approvals.js";
+import { ConsentWithdrawnError, SEND_NOW_NOTE, SendCancelError, SendUnavailableError, TG_SEND_REFUSED, WEB_RELEASE_SOURCE, type DispatchApprovals } from "../v6/approvals.js";
 import { nodeTitle, storedPickGroup, type PickGroup } from "../v6/groups.js";
 import { lotKeyHouse, parseLotKey, specText } from "../v6/lots.js";
 import { modeText } from "../v6/targeting.js";
@@ -30,7 +34,21 @@ import { readForm, safeEqual, send } from "./http.js";
 import { ADMIN_CSS, adminNav, esc, type NavLink } from "./page.js";
 
 const MAX_FORM_BYTES = 4096;
-const DONE: Readonly<Record<string, string>> = { approved: "승인했습니다 — 발송 대기열에 넣었습니다", rejected: "반려했습니다 — 보내지 않습니다" };
+const DONE: Readonly<Record<string, string>> = {
+  approved: "승인했습니다 — 발송 대기열에 넣었습니다",
+  rejected: "반려했습니다 — 보내지 않습니다",
+  cancelled: "보내기를 취소했습니다 — 보내지 않습니다",
+};
+/** Where the tg-user sender is with an approved Telegram message (kit 0.12.11 - 최근 결정). */
+const SEND_STATE_KO: Readonly<Record<string, string>> = { queued: "보낼 차례", sending: "보내는 중", sent: "보냄", failed: "보내지 못함" };
+
+/** The send columns of a decided dispatch (crm_dispatches - the tg-user sender writes them). */
+export interface DecidedSend {
+  send_state: string | null;
+  /** next_send_at: a queued one's time the sender may take it (the end of its cancel window). */
+  send_at: string | null;
+  send_error: string | null;
+}
 
 export interface ApprovalPaths {
   page: string;
@@ -310,13 +328,16 @@ export function internalTable(d: DispatchRow, ctx: ApprovalContext | null | unde
   </details>`;
 }
 
-/** The Telegram line of a card: sent from the company account once approved, or why it cannot be approved now. */
-const telegramNote = (telegramSend: boolean): string =>
+/**
+ * The Telegram line of a card: sent from the company account once approved - kit 0.12.11: after the cancel window
+ * (`delay` s, [보내기 취소] in 최근 결정 until then) - or why it cannot be approved now.
+ */
+const telegramNote = (telegramSend: boolean, delay = 0): string =>
   telegramSend
-    ? '<p class="banner ok" role="note">승인하면 회사 Telegram 계정에서 이 내용 그대로 보냅니다 (Telegram 발송기가 차례로 보냄)</p>'
+    ? `<p class="banner ok" role="note">승인하면 회사 Telegram 계정에서 이 내용 그대로 보냅니다 (Telegram 발송기가 차례로 보냄${delay > 0 ? ` — 승인 뒤 ${delay}초 동안은 아래 최근 결정에서 [보내기 취소]` : ""})</p>`
     : `<p class="banner err" role="note">${esc(TG_SEND_REFUSED)} — 켜기 전에는 승인할 수 없습니다(반려는 됩니다)</p>`;
 
-function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext | null, telegramSend = false): string {
+function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext | null, telegramSend = false, sendDelay = 0): string {
   const recipients = list(d.recipient_ids);
   const lots = list(d.lot_keys);
   const web = isWebRelease(d);
@@ -341,7 +362,7 @@ function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext 
   <h2>${esc(String(d.subject ?? d.dispatch_id))}</h2>
   <p class="muted"><code>${esc(d.dispatch_id)}</code> · ${esc(String(d.created_at ?? "").slice(0, 16).replace("T", " "))} UTC · ${facts}</p>
   ${marks}
-  ${channelOf(d) === "telegram" ? telegramNote(telegramSend) : ""}
+  ${channelOf(d) === "telegram" ? telegramNote(telegramSend, sendDelay) : ""}
   ${account ? `<p class="banner err" role="note">${esc(ACCOUNT_NOTE)}${accountSeller ? `<br>${esc(accountSeller)}` : ""}</p>` : ""}
   <pre>${esc(String(d.body ?? ""))}</pre>
   ${internalTable(d, ctx)}
@@ -366,18 +387,46 @@ function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext 
 </section>`;
 }
 
+/**
+ * 최근 결정's 발송 cell (kit 0.12.11): where the sender is with an approved Telegram message; while it is queued, when it
+ * may go and [보내기 취소] (a small form: who cancels, as the approver's name).
+ */
+function sendCell(d: DispatchRow, s: DecidedSend | undefined, csrf: string, post: string, now: Date): string {
+  const state = s?.send_state ?? "";
+  if (d.status !== "approved" || !Object.hasOwn(SEND_STATE_KO, state)) return "";
+  if (state === "failed") return esc(`${SEND_STATE_KO.failed}: ${s?.send_error ?? "알 수 없는 오류"}`);
+  if (state !== "queued") return esc(SEND_STATE_KO[state]!);
+  const at = s?.send_at ? Date.parse(s.send_at) : NaN;
+  const wait = Number.isNaN(at) || at <= now.getTime() ? "" : ` (${Math.ceil((at - now.getTime()) / 1000)}초 뒤 ${new Date(at).toISOString().slice(11, 19)} UTC)`;
+  return `${esc(SEND_STATE_KO.queued + wait)}
+    <form method="post" action="${esc(post)}" class="row">
+      <input type="hidden" name="csrf" value="${esc(csrf)}">
+      <input type="hidden" name="dispatch_id" value="${esc(d.dispatch_id)}">
+      <input name="by" maxlength="80" required autocomplete="name" placeholder="취소하는 사람" aria-label="취소하는 사람">
+      <button type="submit" name="decision" value="cancel" class="sec">보내기 취소</button>
+    </form>`;
+}
+
 export function renderApprovals(p: {
   pending: DispatchRow[]; decided: DispatchRow[]; csrf: string; paths: ApprovalPaths; message?: string | null; error?: string | null; nav?: readonly NavLink[] | null; context?: ApprovalContext | null;
   /** TG_SEND_ENABLED of this VM (the Telegram cards' line). */
   telegramSend?: boolean;
+  /** Kit 0.12.11: CRM_SEND_DELAY_SECONDS of this VM (the Telegram cards' line). */
+  sendDelaySeconds?: number;
+  /** Kit 0.12.11: the send columns of the decided dispatches (dispatch_id -> where the sender is). */
+  sends?: ReadonlyMap<string, DecidedSend>;
+  now?: Date;
 }): string {
   let banner = "";
   if (p.message) banner = `<p class="banner ok" role="status">${esc(p.message)}</p>`;
   if (p.error) banner = `<p class="banner err" role="alert">${esc(p.error)}</p>`;
+  const now = p.now ?? new Date();
+  // a [보내기] of the dedicated address (kit 0.12.11): the decision says so beside 승인
+  const decision = (d: DispatchRow) => (d.status === "approved" ? (d.decision_note === SEND_NOW_NOTE ? `승인 · ${SEND_NOW_NOTE}` : "승인") : "반려");
   const decided =
     p.decided
-      .map((d) => `<tr><td class="nowrap">${esc(String(d.decided_at ?? "").slice(0, 16).replace("T", " "))}</td><td><code>${esc(d.dispatch_id)}</code></td><td>${esc(d.status === "approved" ? "승인" : "반려")}</td><td>${esc(d.decided_by ?? "-")}</td><td>${esc(d.decision_note ?? "")}</td></tr>`)
-      .join("\n") || '<tr><td colspan="5" class="muted">아직 없습니다</td></tr>';
+      .map((d) => `<tr data-decided="${esc(d.dispatch_id)}"><td class="nowrap">${esc(String(d.decided_at ?? "").slice(0, 16).replace("T", " "))}</td><td><code>${esc(d.dispatch_id)}</code></td><td>${esc(decision(d))}</td><td>${esc(d.decided_by ?? "-")}</td><td>${esc(d.decision_note ?? "")}</td><td>${sendCell(d, p.sends?.get(d.dispatch_id), p.csrf, p.paths.post, now)}</td></tr>`)
+      .join("\n") || '<tr><td colspan="6" class="muted">아직 없습니다</td></tr>';
   return `<!doctype html>
 <html lang="ko">
 <head>
@@ -399,9 +448,9 @@ ${adminNav(p.nav)}${p.paths.back ? `<p><a href="${esc(p.paths.back.href)}">← $
 <p class="muted">경매 출품 차량 정보·사진은 여기서 승인한 뒤에만 고객에게 보냅니다(PRD Q24). 승인하면 발송 대기열(outbox)에 들어가고, 반려하면 보내지 않습니다.</p>
 ${banner}
 <h2>승인 대기 ${p.pending.length}건</h2>
-${p.pending.map((d) => card(d, p.csrf, p.paths.post, p.context, p.telegramSend === true)).join("\n") || '<p class="muted">승인을 기다리는 발송이 없습니다.</p>'}
+${p.pending.map((d) => card(d, p.csrf, p.paths.post, p.context, p.telegramSend === true, p.sendDelaySeconds ?? 0)).join("\n") || '<p class="muted">승인을 기다리는 발송이 없습니다.</p>'}
 <section class="card"><h2>최근 결정</h2>
-<div class="table-wrap"><table><thead><tr><th>시각 (UTC)</th><th>발송</th><th>결정</th><th>승인자</th><th>메모</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>시각 (UTC)</th><th>발송</th><th>결정</th><th>승인자</th><th>메모</th><th>Telegram 발송</th></tr></thead><tbody>
 ${decided}
 </tbody></table></div></section>
 <p class="muted">내부 매입 검토용 — 외부 공유 금지</p>
@@ -422,7 +471,16 @@ export function approvalRoutes(
     const all = await approvals.repo.listDispatches();
     const decided = all.filter((d) => d.status !== "pending_approval").sort((a, b) => String(b.decided_at).localeCompare(String(a.decided_at))).slice(0, 20);
     const pending = all.filter((d) => d.status === "pending_approval");
-    send(res, status, renderApprovals({ pending, decided, csrf, paths, nav: await nav(paths.page), context: await approvalContext(approvals.repo, pending, new Date(approvals.now())), telegramSend: approvals.telegramSend, ...extra }));
+    // kit 0.12.11: where the sender is with each decided one (보낼 차례 → [보내기 취소])
+    const { rows } = decided.length
+      ? await approvals.repo.db.query<{ dispatch_id: string; send_state: string | null; next_send_at: Date | string | null; send_error: string | null }>(
+          "SELECT dispatch_id, send_state, next_send_at, send_error FROM crm_dispatches WHERE dispatch_id = ANY($1::text[])",
+          [decided.map((d) => d.dispatch_id)],
+        )
+      : { rows: [] };
+    const sends = new Map(rows.map((r) => [r.dispatch_id, { send_state: r.send_state, send_at: r.next_send_at === null ? null : new Date(r.next_send_at).toISOString(), send_error: r.send_error }]));
+    const now = new Date(approvals.now());
+    send(res, status, renderApprovals({ pending, decided, csrf, paths, nav: await nav(paths.page), context: await approvalContext(approvals.repo, pending, now), telegramSend: approvals.telegramSend, sendDelaySeconds: approvals.sendDelaySeconds, sends, now, ...extra }));
   };
   return async (req, res, url) => {
     if (req.method === "GET" && url.pathname === paths.page) {
@@ -446,15 +504,17 @@ export function approvalRoutes(
       try {
         if (decision === "approve") await approvals.approve(id, who);
         else if (decision === "reject") await approvals.reject(id, who);
+        // kit 0.12.11: [보내기 취소] of a Telegram send inside its window (the sender has not taken it)
+        else if (decision === "cancel") await approvals.cancel(id, who);
         else throw new RangeError("승인 또는 반려를 고르세요");
       } catch (err) {
-        if (err instanceof DispatchStateError || err instanceof RangeError || err instanceof ConsentWithdrawnError || err instanceof SendUnavailableError || err instanceof DraftGateError) {
-          await page(400, res, { error: err instanceof RangeError && /approver/.test(err.message) ? "승인자 이름을 적어 주세요" : err.message });
+        if (err instanceof DispatchStateError || err instanceof RangeError || err instanceof ConsentWithdrawnError || err instanceof SendUnavailableError || err instanceof DraftGateError || err instanceof SendCancelError) {
+          await page(400, res, { error: err instanceof RangeError && /approver/.test(err.message) ? (decision === "cancel" ? "취소하는 사람 이름을 적어 주세요" : "승인자 이름을 적어 주세요") : err.message });
           return true;
         }
         throw err;
       }
-      send(res, 303, "", "text/plain; charset=utf-8", { Location: `${paths.page}?done=${decision === "approve" ? "approved" : "rejected"}` });
+      send(res, 303, "", "text/plain; charset=utf-8", { Location: `${paths.page}?done=${decision === "approve" ? "approved" : decision === "cancel" ? "cancelled" : "rejected"}` });
       return true;
     }
     return false;

@@ -37,6 +37,8 @@ import {
   PICKS_USED,
   PICKS_VIS_MISMATCH,
   pickTwoLots,
+  SEND_NOW_DIFFERS,
+  SEND_NOW_NOTE,
   MARK_INQUIRY_MISSING,
   MARK_INQUIRY_OTHER,
   markNotFound,
@@ -414,6 +416,111 @@ describe("TEMPLATE_DRAFT", () => {
     expect(await sender.run("7000000001")).toMatchObject({ sent: 1, failed: 0 });
     expect(api.sent).toEqual([{ userId: C_USER, text: (await dispatchOf(r.id))!.body }]);
     expect(await dispatchOf(r.id)).toMatchObject({ send_state: "sent" });
+  });
+});
+
+describe("kit 0.12.11 [보내기] (send_now from the dedicated address): a boilerplate as the screen showed it", () => {
+  const sha = (t: string) => createHash("sha256").update(t, "utf8").digest("hex");
+  const BANK = "Bank: TEST BANK\nAccount No.: 000-000-000000\nBeneficiary: G9 TEST\nSWIFT: TESTKRSE";
+  /** The approver's [보내기]: the dedicated address's request with the fingerprint of the text the screen showed. */
+  const now = (body: Record<string, unknown>, shown: string, o: Record<string, unknown> = {}) => ({ ...body, via: "web", send_now: true, shown_sha256: sha(shown), ...o });
+  const count = async () => (await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_dispatches")).rows[0]!.n;
+  const result = (r: Record<string, unknown>) => r.result;
+
+  it("T04 (G9's account): without the tick refused before any draft; pressed again with it, one draft approved at once (web:<address>, the note, queued); the screen's form keeps the VM's {{g9_bank}} - the account itself is not what the screen showed", async () => {
+    await world();
+    await seller();
+    // the VM's text through [승인 요청]; the screen shows it with {{g9_bank}} where the VM puts the account
+    const plain = await ask(T("T04", { erp_vids: ["V1"] }));
+    const vmText = String((await dispatchOf(plain.id))!.body);
+    expect(vmText).toContain(BANK);
+    const shown = vmText.replace(BANK, "{{g9_bank}}");
+    const n = await count();
+    const noTick = await ask(now(T("T04", { erp_vids: ["V1"] }), shown));
+    expect(noTick).toMatchObject({ ok: false, error: ACCOUNT_CONFIRM_REQUIRED });
+    expect(await dispatchOf(noTick.id)).toBeNull();
+    expect(await count()).toBe(n);
+    const ticked = await ask(now(T("T04", { erp_vids: ["V1"] }), shown, { confirm_account: true }));
+    expect([ticked.ok, result(ticked)]).toEqual([true, undefined]);
+    expect(await dispatchOf(ticked.id)).toMatchObject({
+      body: vmText, account_included: true, drafted_by: `web:${APPROVER}`, status: "approved", decided_by: `web:${APPROVER}`, decision_note: SEND_NOW_NOTE, send_state: "queued",
+    });
+    // the fingerprint of the text with the account in it is not the screen's form: held on the card
+    const vmForm = await ask(now(T("T04", { erp_vids: ["V1"] }), vmText, { confirm_account: true }));
+    expect([vmForm.ok, result(vmForm)]).toEqual([true, SEND_NOW_DIFFERS]);
+    expect(await dispatchOf(vmForm.id)).toMatchObject({ status: "pending_approval", send_state: null });
+    expect(card(vmForm.id)).toMatchObject({ account_included: true });
+    // the state files and the answer carry no fingerprint (the card shows the text it approves, as for [승인 요청]); the answer no account
+    for (const f of [STATE_FILES.approvals, STATE_FILES.customers, `requests/${ticked.id}.done.json`]) expect([f, JSON.stringify(gcs.json(f)).includes(sha(shown))]).toEqual([f, false]);
+    expect(JSON.stringify(gcs.json(`requests/${ticked.id}.done.json`))).not.toContain("000-000-000000");
+  });
+
+  it("an ERP value read anew after the screen showed the text: the fingerprint differs - no approval, the draft waits on the 발송 승인 card; the card's [승인] still decides it", async () => {
+    await world();
+    const plain = await ask(T("T05", { erp_vids: ["V1"] }));
+    const shown = String((await dispatchOf(plain.id))!.body);
+    expect(shown).toContain("2026-10-03");
+    // the screen opened before the day-close import that recorded another payment
+    await db.query("UPDATE crm_erp_contracts SET last_paid_date = '2026-10-16', received_krw = 15000000 WHERE erp_vid = 'V1'");
+    const r = await ask(now(T("T05", { erp_vids: ["V1"] }), shown));
+    expect([r.ok, result(r)]).toEqual([true, SEND_NOW_DIFFERS]);
+    const d = (await dispatchOf(r.id))!;
+    expect(d).toMatchObject({ status: "pending_approval", drafted_by: `web:${APPROVER}`, send_state: null });
+    expect(String(d.body)).toContain("2026-10-16");
+    expect(approvalsFile().pending.map((p) => p.dispatch_id)).toContain(`draft-${r.id}`);
+    // the same request again (its answer lost): no second draft, the same answer
+    gcs.objects.delete(`requests/${r.id}.done.json`);
+    await db.query("DELETE FROM crm_cloud_requests WHERE request_id = $1", [r.id]);
+    const n = await count();
+    await pass();
+    expect(gcs.json(`requests/${r.id}.done.json`)).toMatchObject({ ok: true, result: SEND_NOW_DIFFERS });
+    expect(await count()).toBe(n);
+    // the text the VM reads now, shown: approved at once
+    const fresh = await ask(now(T("T05", { erp_vids: ["V1"] }), String(d.body)));
+    expect([fresh.ok, result(fresh)]).toEqual([true, undefined]);
+    expect(await dispatchOf(fresh.id)).toMatchObject({ status: "approved", decided_by: `web:${APPROVER}` });
+    // the held one is the card's to decide
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: true });
+  });
+
+  it("{{buyer_name}} without an ERP buyer is the VM's slot on the screen too (the customer's own profile name); a typed edit is its own text", async () => {
+    await world();
+    await tgCustomer("CTG-np000001", "7000000601", "Zarina");
+    const plain = await ask(T("T10", { customer_id: "CTG-np000001" }));
+    expect(plain).toMatchObject({ ok: true });
+    const vmText = String((await dispatchOf(plain.id))!.body);
+    expect(vmText).toContain("Zarina");
+    const r = await ask(now(T("T10", { customer_id: "CTG-np000001" }), vmText.replaceAll("Zarina", "{{buyer_name}}")));
+    expect([r.ok, result(r)]).toEqual([true, undefined]);
+    expect(await dispatchOf(r.id)).toMatchObject({ body: vmText, status: "approved" });
+    // the edit as the screen sends it (the slot kept): its own text is the fingerprint
+    const edit = "Thank you, {{buyer_name}}! See you soon.";
+    const e = await ask(now(T("T10", { customer_id: "CTG-np000001", body: edit }), edit));
+    expect([e.ok, result(e)]).toEqual([true, undefined]);
+    expect(await dispatchOf(e.id)).toMatchObject({ body: "Thank you, Zarina! See you soon.", status: "approved", template: { edited: true } });
+  });
+
+  it("T11 (a page link) through the same gates: not released - refused, nothing made; released for this customer - approved at once; a WhatsApp customer gets nothing", async () => {
+    await world();
+    await lots();
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] })).toMatchObject({ ok: true });
+    const rid = published[0]!.id;
+    const text =
+      "TEST BUYER님, 안녕하세요. G9 AUTO TRADERS입니다.\n소개해 드릴 차량의 사진과 정보를 아래 페이지에 정리했습니다.\nhttps://g9-promo.web.app\n\n관심 있는 차량이 있으면 이 대화로 알려 주세요.\n이런 차량 안내를 더 받지 않으시려면 '광고 수신거부'라고 답장해 주세요.";
+    const n = await count();
+    expect(await ask(now(T("T11", { web_draft_id: rid, lang: "ko" }), text))).toMatchObject({ ok: false, error: "사진 페이지가 아직 배포되지 않았습니다 — VM 관리 화면 [웹 시안]에서 승인키로 배포한 뒤 보내세요" });
+    expect(await count()).toBe(n);
+    await db.query(
+      `UPDATE crm_web_drafts SET status = 'released', live_url = 'https://g9-promo.web.app', approved_at = $2, approved_by = 'approver@example.test',
+              counts = '{"vehicles": 1, "photos": 12}' WHERE request_id = $1`,
+      [rid, new Date(NOW.getTime() - 3_600_000).toISOString()],
+    );
+    const r = await ask(now(T("T11", { web_draft_id: rid, lang: "ko" }), text));
+    expect([r.ok, result(r)]).toEqual([true, undefined]);
+    expect(await dispatchOf(r.id)).toMatchObject({ body: text, web_page: { request_id: rid }, status: "approved", decided_by: `web:${APPROVER}`, send_state: "queued" });
+    // a WhatsApp customer: no sender - refused before anything is looked up
+    await crm().upsertCustomer({ customer_id: "CWA-np000001", name: "Wa Customer", channel: "whatsapp" });
+    expect(await ask(now(T("T01", { customer_id: "CWA-np000001" }), "x"))).toMatchObject({ ok: false, error: "WhatsApp 은 발송기가 없습니다 — [승인 요청]으로 올리세요" });
   });
 });
 

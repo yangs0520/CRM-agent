@@ -26,6 +26,7 @@
  * Logs carry counts and error classes only.
  */
 import type { Db } from "../storage/db.js";
+import { notCancelledSql } from "../storage/repository.js";
 import { DealRepository, ERP_ACTOR, isDay, MAX_AMOUNT, PAYMENT_STAGES } from "../storage/deals.js";
 import { docHolder, docIndex, docNumber, dealRefs, ERP_STAGE, paymentAdd, readDocs, type ErpDoc } from "./docs.js";
 import { ErpFeed } from "./feed.js";
@@ -72,7 +73,7 @@ const errorName = (err: unknown): string => {
 /**
  * The VIN tails (last 6) of the VIS each deal's inquiry offered its customer: the approved offers (crm_dispatches) of
  * that inquiry to that customer - their items' VIS (G9's own stock) and the VIS of the lots they offered (crm_lots, an
- * auction lot before G9 bought it too).
+ * auction lot before G9 bought it too). Kit 0.12.11: an offer whose Telegram send was cancelled before it went is none.
  */
 export async function offeredTails(db: Db, dealIds: readonly string[]): Promise<Map<string, Set<string>>> {
   const out = new Map<string, Set<string>>();
@@ -81,6 +82,7 @@ export async function offeredTails(db: Db, dealIds: readonly string[]): Promise<
     `SELECT DISTINCT d.deal_id, right(v.vis, 6) AS tail
        FROM crm_deals d
        JOIN crm_dispatches x ON x.inquiry_id = d.inquiry_id AND x.status = 'approved' AND x.data->'recipient_ids' @> jsonb_build_array(d.customer_id)
+            AND ${notCancelledSql("x")}
        CROSS JOIN LATERAL (
          SELECT it->>'vis' AS vis FROM jsonb_array_elements(CASE WHEN jsonb_typeof(x.data->'items') = 'array' THEN x.data->'items' ELSE '[]'::jsonb END) it
          UNION

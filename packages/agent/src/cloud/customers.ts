@@ -232,6 +232,11 @@ export interface CloudCustomerDispatch {
   sent_at: string | null;
   /** Why it was not sent (Korean, from the sender). */
   send_error: string | null;
+  /**
+   * Kit 0.12.11: a queued one - when the sender may take it (the approval + the cancel window); [보내기 취소] stops it
+   * until the sender takes it. Null otherwise.
+   */
+  send_at: string | null;
   /** Kit 0.12.0: a draft made from a boilerplate type (정형 문구) - its type, version, name and language; else null. */
   template: { type_id: string; version: number; name_ko: string; lang: string; purpose: string } | null;
   /** Kit 0.12.0: a draft carrying a STUDIO page link (T11) - its live address; else null. */
@@ -380,10 +385,10 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
 
   const { rows: disp } = await db.query<{
     dispatch_id: string; customer_id: string; data: Record<string, unknown>; status: string; created_at: Date | string; decided_at: Date | string | null; decided_by: string | null;
-    send_state: string | null; sent_at: Date | string | null; send_error: string | null; inquiry_no: string | null;
+    send_state: string | null; sent_at: Date | string | null; send_error: string | null; next_send_at: Date | string | null; inquiry_no: string | null;
   }>(
-    `SELECT x.dispatch_id, x.customer_id, x.data, x.status, x.created_at, x.decided_at, x.decided_by, x.send_state, x.sent_at, x.send_error, i.inquiry_no FROM (
-       SELECT dispatch_id, data->'recipient_ids'->>0 AS customer_id, data, status, created_at, decided_at, decided_by, send_state, sent_at, send_error,
+    `SELECT x.dispatch_id, x.customer_id, x.data, x.status, x.created_at, x.decided_at, x.decided_by, x.send_state, x.sent_at, x.send_error, x.next_send_at, i.inquiry_no FROM (
+       SELECT dispatch_id, data->'recipient_ids'->>0 AS customer_id, data, status, created_at, decided_at, decided_by, send_state, sent_at, send_error, next_send_at,
               row_number() OVER (PARTITION BY data->'recipient_ids'->>0 ORDER BY created_at DESC, dispatch_id DESC) AS n
          FROM crm_dispatches WHERE data->'recipient_ids'->>0 = ANY($1::text[]) AND (status = 'pending_approval' OR created_at >= $2)
      ) x LEFT JOIN crm_inquiries i ON i.inquiry_id = x.data->>'inquiry_id'
@@ -405,6 +410,7 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
     send_state: (SEND_STATES as readonly string[]).includes(d.send_state ?? "") ? (d.send_state as CloudCustomerDispatch["send_state"]) : null,
     sent_at: iso(d.sent_at),
     send_error: d.send_error ? d.send_error.slice(0, 300) : null,
+    send_at: d.send_state === "queued" && d.status === "approved" ? iso(d.next_send_at) : null,
     template: dispatchTemplate(d.data),
     web_page: dispatchWebPage(d.data),
     web_post: d.data.source === WEB_RELEASE_SOURCE,

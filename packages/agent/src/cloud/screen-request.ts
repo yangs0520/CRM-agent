@@ -5,7 +5,9 @@
  * inputs). The VM checks again when it handles the request (bridge.ts checkRequest), as it does for Apps Script.
  *
  * What differs: the actor is the address the Firebase token proved (not Session.getEffectiveUser), the request carries
- * via "web", gs_version is "web-<kit>" and the id comes from node:crypto.
+ * via "web", gs_version is "web-<kit>" and the id comes from node:crypto - and (kit 0.12.11, PRD R18 A plan) send_now:
+ * [보내기] on a draft (MESSAGE_DRAFT · BUYER_TG_DRAFT · TEMPLATE_DRAFT) with shown_sha256 and confirm_account is taken
+ * here only - Code.gs refuses it (the Apps Script screen's actor is a record, not a proof).
  */
 import { randomUUID } from "node:crypto";
 
@@ -16,7 +18,7 @@ const REQUEST_KINDS = ["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL",
   "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT",
   "BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK",
   "TEMPLATE_DRAFT", "STUDIO_REQUEST", "STUDIO_PHOTOS", "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST",
-  "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS"] as const;
+  "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS", "DISPATCH_CANCEL"] as const;
 const BUYER_KINDS = ["BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK"];
 const MAX_BUYER_CODE_CHARS = 80;
 /** DEAL_ERP_LINK's number: an ERP 계약번호 or (kit 0.12.9) a P/I document's 견적번호 - the VM finds which in the mirror. */
@@ -74,6 +76,17 @@ const PI_FROM_ERP = "견적 번호 · 금액은 ERP 에서 옵니다";
 /** Kit 0.12.9: DEAL_CREATE without inquiry_id (storage/deals.ts DEAL_NEEDS_INQUIRY - 새 거래는 문의에서만). */
 const DEAL_NEEDS_INQUIRY = "문의(탐색번호)를 골라야 거래를 만들 수 있습니다";
 const MAX_AMOUNT = 999999999999;
+/**
+ * Kit 0.12.11 (R18 A plan): [보내기] - a draft and its approval in one request, the approver's own on the dedicated
+ * address. shown_sha256 = SHA-256 (hex) of the text the screen showed (the VM's slots as {{slot}}); the VM compares it
+ * with its own text before it approves.
+ */
+const SEND_NOW_KINDS = ["MESSAGE_DRAFT", "BUYER_TG_DRAFT", "TEMPLATE_DRAFT"];
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const SEND_NOW_BAD = "바로 보내기 값이 올바르지 않습니다";
+const SEND_NOW_PROPOSAL = "차량 제시는 [보내기]가 없습니다 — [차량 제시] 뒤 발송 승인에서 승인하세요";
+const SEND_NOW_KINDS_ONLY = "[보내기]는 직접 쓴 글 · 바이어 글 · 정형 문구에만 있습니다";
+const SHOWN_SHA_BAD = "화면에 보인 글의 지문이 없습니다 — 화면을 새로 고친 뒤 다시 누르세요";
 
 /** A refusal with the screen's message (Code.gs throws Error(message)). */
 class Refuse extends Error {}
@@ -314,6 +327,19 @@ function templateRequest(req: Req, o: Out): void {
   }
 }
 
+/** [보내기] (kit 0.12.11): send_now, the fingerprint of the text shown and the account tick - only with send_now. */
+function sendNowFields(req: Req, o: Out): void {
+  if (req.send_now == null || req.send_now === false) return;
+  if (req.send_now !== true) no(SEND_NOW_BAD);
+  if (typeof req.shown_sha256 !== "string" || !SHA256_RE.test(req.shown_sha256)) no(SHOWN_SHA_BAD);
+  o.send_now = true;
+  o.shown_sha256 = req.shown_sha256;
+  if (req.confirm_account != null) {
+    if (typeof req.confirm_account !== "boolean") no("계좌 확인 값이 올바르지 않습니다");
+    if (req.confirm_account) o.confirm_account = true;
+  }
+}
+
 function studioRequest(req: Req, o: Out, max: number): void {
   o.customer_id = refId(req.customer_id, "고객");
   if (req.dispatch_id != null && req.dispatch_id !== "") o.dispatch_id = refId(req.dispatch_id, "발송");
@@ -433,6 +459,11 @@ export function screenRequest(raw: unknown, opts: ScreenRequestOptions): ScreenR
     const kind = text(req.kind || "");
     if (!(REQUEST_KINDS as readonly string[]).includes(kind)) no(`알 수 없는 요청: ${kind.slice(0, 30)}`);
     if (!/^[^@\s]+@[^@\s]+$/.test(opts.actor)) no("계정 이메일을 읽지 못했습니다 — 다시 로그인하세요");
+    // [보내기] (kit 0.12.11): the three drafts only - a vehicle proposal stays [차량 제시] → 발송 승인
+    if (req.send_now != null && req.send_now !== false) {
+      if (kind === "PROPOSAL_DRAFT") no(SEND_NOW_PROPOSAL);
+      if (!SEND_NOW_KINDS.includes(kind)) no(SEND_NOW_KINDS_ONLY);
+    }
     const o: Out = { schema_version: 1, id: (opts.newId ?? (() => randomUUID().replace(/-/g, "")))(), kind };
     const finish = (): ScreenRequest => {
       o.actor = opts.actor;
@@ -475,7 +506,7 @@ export function screenRequest(raw: unknown, opts: ScreenRequestOptions): ScreenR
       markRequest(kind, req, o);
     } else if (FLOW_KINDS.includes(kind)) {
       flowRequest(kind, req, o);
-    } else if (kind === "DISPATCH_APPROVE" || kind === "DISPATCH_REJECT") {
+    } else if (kind === "DISPATCH_APPROVE" || kind === "DISPATCH_REJECT" || kind === "DISPATCH_CANCEL") {
       o.dispatch_id = refId(req.dispatch_id, "발송");
       if (kind === "DISPATCH_APPROVE" && req.confirm_account != null) {
         if (typeof req.confirm_account !== "boolean") no("계좌 확인 값이 올바르지 않습니다");
@@ -502,6 +533,7 @@ export function screenRequest(raw: unknown, opts: ScreenRequestOptions): ScreenR
         o.state = st;
       }
     }
+    if (SEND_NOW_KINDS.includes(kind)) sendNowFields(req, o);
     const note = text(req.note).trim();
     if (note.length > MAX_NOTE_CHARS) no(`메모는 ${MAX_NOTE_CHARS}자까지입니다`);
     if (kind === "CUSTOMER_NOTE" && !note) no("메모를 입력하세요");

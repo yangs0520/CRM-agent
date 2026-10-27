@@ -540,6 +540,7 @@ describe("systemd units", () => {
       "-/etc/g9-crm/erp-auto.env", // kit 0.12.9: sudo g9crm erp auto on|off
       "-/etc/g9-crm/auto-search.env", // kit 0.12.10: sudo g9crm search auto on|off
       "-/etc/g9-crm/tg-send.env",
+      "-/etc/g9-crm/send-delay.env", // kit 0.12.11: sudo g9crm tg send delay <초>
       "-/etc/g9-crm/studio-pages.env",
       "-/srv/g9-crm/.creds/db.env",
       "-/srv/g9-crm/.creds/mq.env",
@@ -549,6 +550,7 @@ describe("systemd units", () => {
     expect(values(unit("g9-crm-admin.service"), "EnvironmentFile")).toEqual([
       "/etc/g9-crm/crm.env",
       "-/etc/g9-crm/tg-send.env",
+      "-/etc/g9-crm/send-delay.env", // kit 0.12.11: the admin page's approvals wait the same cancel window
       "-/etc/g9-crm/studio-pages.env",
       "-/srv/g9-crm/.creds/db.env",
       "-/srv/g9-crm/.creds/anthropic.env",
@@ -607,6 +609,8 @@ describe("systemd units", () => {
       expect([f, /\btg-user\.env\b/u.test(u)]).toEqual([f, f === "g9-crm-tg-user.service"]);
       expect([f, files.includes("erp.env")]).toEqual([f, f === "g9-crm-sync.service"]);
       expect([f, files.includes("tg-send.env")]).toEqual([f, ["g9-crm-sync.service", "g9-crm-admin.service", "g9-crm-tg-user.service"].includes(f)]);
+      // kit 0.12.11: the cancel window where Telegram sends are approved (bridge, admin) - the sender reads next_send_at
+      expect([f, files.includes("send-delay.env")]).toEqual([f, ["g9-crm-sync.service", "g9-crm-admin.service"].includes(f)]);
       // the customer pages switch where requests are taken (bridge) and drafts approved (admin) - kit 0.12.0; the keep
       // days where pages are taken down (studio) - kit 0.12.4
       expect([f, files.includes("studio-pages.env")]).toEqual([f, ["g9-crm-sync.service", "g9-crm-admin.service", "g9-crm-studio.service"].includes(f)]);
@@ -3550,7 +3554,8 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
     const vm = fakeVm();
     try {
       const sendFile = join(vm.etc, "tg-send.env");
-      expect(vm.g9crm("tg send")).toMatchObject({ code: 0, stdout: `Telegram 발송: 꺼짐 (TG_SEND_ENABLED=false — ${sendFile})\n회사 Telegram 세션: 없음 — 보내려면 먼저 sudo g9crm cred set tg-user\n` });
+      const windowLine = "보내기 전 취소 창: 30초 — 바꾸기: sudo g9crm tg send delay <초>\n";
+      expect(vm.g9crm("tg send")).toMatchObject({ code: 0, stdout: `Telegram 발송: 꺼짐 (TG_SEND_ENABLED=false — ${sendFile})\n회사 Telegram 세션: 없음 — 보내려면 먼저 sudo g9crm cred set tg-user\n${windowLine}` });
       expect(vm.g9crm("tg send on")).toMatchObject({ code: 1, stdout: "먼저 sudo g9crm cred set tg-user — 회사 Telegram 세션이 없어 보낼 수 없습니다. 바꾼 것 없음\n" });
       expect(existsSync(sendFile)).toBe(false);
       expect(vm.args()).toEqual([]);
@@ -3561,13 +3566,13 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       const on = vm.g9crm("tg send on");
       expect([on.code, on.stderr]).toEqual([0, ""]);
       expect(on.stdout).toBe(
-        "Telegram 발송을 켰습니다(TG_SEND_ENABLED=true) — 화면에서 승인한 Telegram 메시지만 회사 계정으로 보냅니다(자동 발송 없음)\n" +
+        "Telegram 발송을 켰습니다(TG_SEND_ENABLED=true) — 화면에서 승인했거나 승인자가 전용 주소에서 [보내기]한 Telegram 메시지만 회사 계정으로 보냅니다(자동 발송 없음 · 승인 뒤 30초 안에는 [보내기 취소])\n" +
           `  바꾸기 전 g9-crm-tg-user 의 마지막 기록: 발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 3\n${restarted}`,
       );
       expect(readFileSync(sendFile, "utf8").split("\n").filter((l) => !l.startsWith("#"))).toEqual(["TG_SEND_ENABLED=true", ""]);
       expect(mode(sendFile)).toBe(0o644);
       expect(vm.systemctl()).toEqual(restarts);
-      expect(vm.g9crm("tg send").stdout).toBe(`Telegram 발송: 켜짐 (TG_SEND_ENABLED=true — ${sendFile})\n회사 Telegram 세션: 있음 — 켜기 · 끄기: sudo g9crm tg send on|off\n`);
+      expect(vm.g9crm("tg send").stdout).toBe(`Telegram 발송: 켜짐 (TG_SEND_ENABLED=true — ${sendFile})\n회사 Telegram 세션: 있음 — 켜기 · 끄기: sudo g9crm tg send on|off\n${windowLine}`);
       vm.setBrief(["연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3", "발송 켜짐 · 오늘 보냄 1 · 보낼 차례 3 · 실패(24시간) 0", "오류: 없음"]);
       const off = vm.g9crm("tg send off");
       expect([off.code, off.stderr]).toEqual([0, ""]);
@@ -3587,7 +3592,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       }
       // nothing recorded yet (the service never ran): said so; the switch is set all the same
       vm.setBrief(["기록 없음 — g9-crm-tg-user 가 아직 돌지 않았습니다(먼저 sudo g9crm cred set tg-user)"]);
-      expect(vm.g9crm("tg send on").stdout).toContain("(자동 발송 없음)\n  보낼 차례: 기록 없음 — sudo g9crm tg user\n다시 시작: g9-crm-sync\n");
+      expect(vm.g9crm("tg send on").stdout).toContain("(자동 발송 없음 · 승인 뒤 30초 안에는 [보내기 취소])\n  보낼 차례: 기록 없음 — sudo g9crm tg user\n다시 시작: g9-crm-sync\n");
       expect(readFileSync(sendFile, "utf8").split("\n").filter((l) => !l.startsWith("#"))).toEqual(["TG_SEND_ENABLED=true", ""]);
       // crm.env keeps the setup's false: the switch lives in tg-send.env alone
       expect(readFileSync(join(vm.etc, "crm.env"), "utf8")).toContain("\nTG_SEND_ENABLED=false\n");
@@ -3597,6 +3602,56 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
         expect(r.stdout).toContain("sudo g9crm tg send [on|off]");
       }
       expect(vm.args()).toHaveLength(3);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("kit 0.12.11 tg send delay [<초>]: 30 with no file; 0-600 written to send-delay.env (0644) and what approves (the bridge, the admin screen) restarted; tg send and status show it; sync loads it; anything else refused before anything changes", () => {
+    const vm = fakeVm();
+    try {
+      const file = join(vm.etc, "send-delay.env");
+      const body = () => readFileSync(file, "utf8").split("\n").filter((l) => !l.startsWith("#"));
+      const restarts = ["g9-crm-sync", "g9-crm-admin"].flatMap((u) => [`is-enabled --quiet ${u}`, `restart ${u}`]);
+      const usage = "sudo g9crm tg send delay [<초>]   (0 ~ 600, 0 = 곧바로 · 없으면 지금 값)\n";
+      // no file: 30 s
+      expect(vm.g9crm("tg send delay")).toMatchObject({
+        code: 0,
+        stdout: `보내기 전 취소 창: 30초 (CRM_SEND_DELAY_SECONDS — ${file}, 없으면 30초) — 승인한 Telegram 메시지는 그동안 화면 · 관리 화면의 [보내기 취소]로 멈출 수 있습니다\n`,
+      });
+      expect(existsSync(file)).toBe(false);
+      const set = vm.g9crm("tg send delay 45");
+      expect([set.code, set.stderr]).toEqual([0, ""]);
+      expect(set.stdout).toBe("보내기 전 취소 창을 45초로 바꿨습니다(CRM_SEND_DELAY_SECONDS=45) — 이제부터 승인한 Telegram 메시지는 45초 뒤에 나가고 그 안에 [보내기 취소]로 멈출 수 있습니다\n다시 시작: g9-crm-sync\n다시 시작: g9-crm-admin\n");
+      expect(body()).toEqual(["CRM_SEND_DELAY_SECONDS=45", ""]);
+      expect([mode(file), statSync(file).uid]).toEqual([0o644, 0]);
+      expect(readdirSync(vm.etc).filter((f) => f.startsWith("send-delay"))).toEqual(["send-delay.env"]);
+      expect(vm.systemctl()).toEqual(restarts);
+      expect(vm.g9crm("tg send").stdout).toContain("\n보내기 전 취소 창: 45초 — 바꾸기: sudo g9crm tg send delay <초>\n");
+      vm.setMode("lines");
+      expect(vm.g9crm("status").stdout).toContain("\n  Telegram 승인 뒤 보내기 전 취소 창 45초 (CRM_SEND_DELAY_SECONDS — sudo g9crm tg send delay <초>)\n");
+      // sync (one bridge pass) loads it as the service does
+      expect(vm.g9crm("sync").code).toBe(0);
+      expect(vm.envNames()).toContain("CRM_SEND_DELAY_SECONDS");
+      // 0: no window - said so, and tg send on says nothing of a cancel
+      const zero = vm.g9crm("tg send delay 0");
+      expect([zero.code, zero.stdout]).toEqual([0, "보내기 전 취소 창을 없앴습니다(CRM_SEND_DELAY_SECONDS=0) — 승인한 Telegram 메시지는 곧바로 나가고 [보내기 취소]는 할 수 없습니다\n다시 시작: g9-crm-sync\n다시 시작: g9-crm-admin\n"]);
+      expect(body()).toEqual(["CRM_SEND_DELAY_SECONDS=0", ""]);
+      expect(vm.g9crm("tg send delay").stdout).toContain("보내기 전 취소 창: 없음(0초 — 승인하면 곧바로)");
+      writeFileSync(join(vm.creds, "tg-user.env"), TG_USER_FILE, { mode: 0o600 });
+      expect(vm.g9crm("tg send on").stdout).toContain("회사 계정으로 보냅니다(자동 발송 없음)\n");
+      // nothing else: usage, nothing changed
+      const before = readFileSync(file, "utf8");
+      const calls = vm.systemctl().length;
+      for (const bad of ["tg send delay 601", "tg send delay -1", "tg send delay 1.5", "tg send delay 030", "tg send delay abc", "tg send delay 30 now", "tg send delay ''"]) {
+        const r = vm.g9crm(bad);
+        expect([bad, r.code, r.stdout]).toEqual([bad, 2, usage]);
+      }
+      expect(readFileSync(file, "utf8")).toBe(before);
+      expect(vm.systemctl()).toHaveLength(calls);
+      // a hand-written value the services refuse to start with: said so
+      writeFileSync(file, "CRM_SEND_DELAY_SECONDS=abc\n");
+      expect(vm.g9crm("tg send").stdout).toContain("보내기 전 취소 창: abc(값이 이상함 — sudo g9crm tg send delay 30)");
     } finally {
       vm.cleanup();
     }

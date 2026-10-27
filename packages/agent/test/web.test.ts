@@ -4,7 +4,7 @@
  * itself (node:vm), the bucket bridge handling what the web API wrote, the web build, and Index.html at the dedicated
  * address in headless Chromium with a fake Google sign-in. Synthetic data only.
  */
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { getEventListeners } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync } from "node:fs";
 import { createServer, request as httpRequest, type Server } from "node:http";
@@ -15,15 +15,29 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { gunzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { checkRequest, CloudBridge, DEAL_NEEDS_INQUIRY, PI_FROM_ERP, STATE_FILES, SyncWake } from "../src/cloud/bridge.js";
+import {
+  checkRequest,
+  CloudBridge,
+  DEAL_NEEDS_INQUIRY,
+  PI_FROM_ERP,
+  SEND_NOW_KINDS_ONLY,
+  SEND_NOW_NOTE,
+  SEND_NOW_PROPOSAL,
+  SEND_NOW_WEB_ONLY,
+  SHOWN_SHA_MISSING,
+  STATE_FILES,
+  SyncWake,
+} from "../src/cloud/bridge.js";
 import type { GcsObject, ObjectStore } from "../src/cloud/gcs.js";
 import { screenRequest } from "../src/cloud/screen-request.js";
 import { createWebApi, StateMirror, WEB_API_PORT, WEB_ROUTES } from "../src/cloud/web-api.js";
 import { bearerToken, FirebaseTokenVerifier, jwksMaxAge, JwksCache, parseJwks, TokenError } from "../src/cloud/web-auth.js";
 import { main } from "../src/cli.js";
-import type { Db } from "../src/storage/index.js";
+import { TemplateRepository } from "../src/messages/templates.js";
+import { CrmRepository, type Db } from "../src/storage/index.js";
+import { SEND_CANCELLED } from "../src/v6/approvals.js";
 import { roleRefusal, webAccess, WebUserRepository, WEB_APPROVAL_REFUSED, WEB_NOT_REGISTERED, WEB_VIEWER_REFUSED } from "../src/storage/web-users.js";
-import { seedCloud } from "./helpers/cloud-seed.js";
+import { SEED_TG, seedCloud, seedTelegram } from "./helpers/cloud-seed.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -224,6 +238,10 @@ describe("roles (storage/web-users.ts) and the bridge's check of web requests", 
     expect(webAccess("nobody@example.com", [OWNER], null)).toEqual({ ok: false, error: WEB_NOT_REGISTERED, code: "account_not_registered" });
     expect([roleRefusal("approver", "DISPATCH_APPROVE"), roleRefusal("staff", "DISPATCH_APPROVE"), roleRefusal("staff", "DISPATCH_REJECT"), roleRefusal("staff", "MESSAGE_DRAFT"), roleRefusal("viewer", "MESSAGE_STATE")])
       .toEqual([null, WEB_APPROVAL_REFUSED, WEB_APPROVAL_REFUSED, null, WEB_VIEWER_REFUSED]);
+    // kit 0.12.11: [보내기] (a draft with send_now - its own approval) and [보내기 취소] are the send approval too
+    expect([roleRefusal("approver", "MESSAGE_DRAFT", true), roleRefusal("staff", "MESSAGE_DRAFT", true), roleRefusal("staff", "TEMPLATE_DRAFT", true), roleRefusal("viewer", "MESSAGE_DRAFT", true)])
+      .toEqual([null, WEB_APPROVAL_REFUSED, WEB_APPROVAL_REFUSED, WEB_VIEWER_REFUSED]);
+    expect([roleRefusal("approver", "DISPATCH_CANCEL"), roleRefusal("staff", "DISPATCH_CANCEL"), roleRefusal("viewer", "DISPATCH_CANCEL")]).toEqual([null, WEB_APPROVAL_REFUSED, WEB_VIEWER_REFUSED]);
   });
 
   it("checks a web request (via web) by the account's role and an Apps Script one by CRM_CLOUD_APPROVERS only", () => {
@@ -242,6 +260,51 @@ describe("roles (storage/web-users.ts) and the bridge's check of web requests", 
     expect(checkRequest(req(OWNER, "MESSAGE_STATE", state), "abcdefgh1234", [OWNER], users)).toMatchObject({ ok: true, request: { actor: OWNER } });
     expect((checkRequest(req(OWNER, "MESSAGE_STATE", state), "abcdefgh1234", [OWNER], users) as { request: Record<string, unknown> }).request.via).toBeUndefined();
     expect(checkRequest(req(OWNER, "MESSAGE_STATE", { ...state, via: "apps-script" }), "abcdefgh1234", [OWNER], users)).toEqual({ ok: false, error: "승인 권한이 없는 계정입니다" });
+  });
+
+  it("kit 0.12.11 [보내기]: send_now only via web, only from an approver, only on the three drafts, with the fingerprint of the text shown; [보내기 취소] for approvers on both screens", () => {
+    const users = new Map([[STAFF, { role: "staff" as const, active: true }], [VIEWER, { role: "viewer" as const, active: true }]]);
+    const req = (actor: string, kind: string, extra: Record<string, unknown> = {}) => ({ schema_version: 1, id: "abcdefgh1234", kind, actor, ...extra });
+    const sha = "a".repeat(64);
+    const now = { send_now: true, shown_sha256: sha };
+    const draft = { customer_id: "C1", text: "Hello" };
+    const check = (r: Record<string, unknown>) => checkRequest(r, "abcdefgh1234", [OWNER], users);
+    expect(check(req(OWNER, "MESSAGE_DRAFT", { ...draft, ...now, confirm_account: true, via: "web" }))).toEqual({
+      ok: true,
+      request: { schema_version: 1, id: "abcdefgh1234", kind: "MESSAGE_DRAFT", actor: OWNER, via: "web", customer_id: "C1", text: "Hello", send_now: true, shown_sha256: sha, confirm_account: true },
+    });
+    expect(check(req(OWNER, "BUYER_TG_DRAFT", { buyer_code: "B1", text: "Hi", ...now, via: "web" }))).toMatchObject({ ok: true, request: { send_now: true, shown_sha256: sha } });
+    expect(check(req(OWNER, "TEMPLATE_DRAFT", { customer_id: "C1", type_id: "T01", version: 1, lang: "en", ...now, confirm_account: false, via: "web" }))).toMatchObject({ ok: true, request: { send_now: true } });
+    expect((check(req(OWNER, "TEMPLATE_DRAFT", { customer_id: "C1", type_id: "T01", version: 1, lang: "en", ...now, confirm_account: false, via: "web" })) as { request: Record<string, unknown> }).request.confirm_account).toBeUndefined();
+    // send_now false or absent: an ordinary [승인 요청] (no fingerprint asked, none kept)
+    expect(check(req(STAFF, "MESSAGE_DRAFT", { ...draft, send_now: false, shown_sha256: "x", via: "web" }))).toEqual({
+      ok: true, request: { schema_version: 1, id: "abcdefgh1234", kind: "MESSAGE_DRAFT", actor: STAFF, via: "web", customer_id: "C1", text: "Hello" },
+    });
+    for (const [r, error] of [
+      // staff and viewers: refused as the send approval is
+      [req(STAFF, "MESSAGE_DRAFT", { ...draft, ...now, via: "web" }), WEB_APPROVAL_REFUSED],
+      [req(VIEWER, "MESSAGE_DRAFT", { ...draft, ...now, via: "web" }), WEB_VIEWER_REFUSED],
+      // the Apps Script screen: two steps there ([승인 요청] → [승인]), whoever writes the file
+      [req(OWNER, "MESSAGE_DRAFT", { ...draft, ...now }), SEND_NOW_WEB_ONLY],
+      [req(STAFF, "MESSAGE_DRAFT", { ...draft, ...now }), "승인 권한이 없는 계정입니다"],
+      // a vehicle proposal stays [차량 제시] → 발송 승인; nothing but the three drafts
+      [req(OWNER, "PROPOSAL_DRAFT", { customer_id: "C1", inquiry_id: "Q1", vis: ["NA123456"], ...now, via: "web" }), SEND_NOW_PROPOSAL],
+      [req(OWNER, "CUSTOMER_NOTE", { customer_id: "C1", note: "x", ...now, via: "web" }), SEND_NOW_KINDS_ONLY],
+      [req(OWNER, "DISPATCH_APPROVE", { dispatch_id: "D1", ...now, via: "web" }), SEND_NOW_KINDS_ONLY],
+      // the fingerprint: 64 lower-case hex
+      [req(OWNER, "MESSAGE_DRAFT", { ...draft, send_now: true, via: "web" }), SHOWN_SHA_MISSING],
+      [req(OWNER, "MESSAGE_DRAFT", { ...draft, send_now: true, shown_sha256: "A".repeat(64), via: "web" }), SHOWN_SHA_MISSING],
+      [req(OWNER, "MESSAGE_DRAFT", { ...draft, send_now: true, shown_sha256: "a".repeat(63), via: "web" }), SHOWN_SHA_MISSING],
+      [req(OWNER, "MESSAGE_DRAFT", { ...draft, send_now: "yes", shown_sha256: sha, via: "web" }), "바로 보내기 값이 잘못되었습니다"],
+      [req(OWNER, "MESSAGE_DRAFT", { ...draft, ...now, confirm_account: "yes", via: "web" }), "계좌 확인 값이 잘못되었습니다"],
+    ] as const) {
+      expect([r.kind, r.actor, check(r)]).toEqual([r.kind, r.actor, { ok: false, error }]);
+    }
+    // [보내기 취소]: approvers - the dedicated address's by role, the Apps Script screen's by CRM_CLOUD_APPROVERS
+    expect(check(req(OWNER, "DISPATCH_CANCEL", { dispatch_id: "draft-x", via: "web" }))).toMatchObject({ ok: true, request: { kind: "DISPATCH_CANCEL", dispatch_id: "draft-x" } });
+    expect(check(req(OWNER, "DISPATCH_CANCEL", { dispatch_id: "draft-x" }))).toMatchObject({ ok: true, request: { dispatch_id: "draft-x" } });
+    expect(check(req(STAFF, "DISPATCH_CANCEL", { dispatch_id: "draft-x", via: "web" }))).toEqual({ ok: false, error: WEB_APPROVAL_REFUSED });
+    expect(check(req(OWNER, "DISPATCH_CANCEL", { via: "web" }))).toEqual({ ok: false, error: "발송 번호가 없습니다" });
   });
 });
 
@@ -322,6 +385,9 @@ const CORPUS: unknown[] = [
   { kind: "PROPOSAL_DRAFT", customer_id: "C1", inquiry_id: "Q1", vis: VIS, note: " for you " }, { kind: "PROPOSAL_DRAFT", customer_id: "C1", inquiry_id: "Q1", vis: Array.from({ length: 21 }, (_, i) => `NA1234${String(i).padStart(2, "0")}`) },
   { kind: "SEARCH_THUMBS", inquiry_id: "Q1", vis: VIS }, { kind: "SEARCH_THUMBS", search_id: "abcdefgh1234", vis: VIS }, { kind: "SEARCH_THUMBS", inquiry_id: "Q1", search_id: "abcdefgh1234", vis: VIS },
   { kind: "SEARCH_THUMBS", vis: VIS }, { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "가".repeat(1001) },
+  // kit 0.12.11: [보내기 취소]; send_now false is no [보내기] on any side
+  { kind: "DISPATCH_CANCEL", dispatch_id: "draft-0000000000000001" }, { kind: "DISPATCH_CANCEL" }, { kind: "DISPATCH_CANCEL", dispatch_id: "a\u0001b", note: " x " },
+  { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "Hi", send_now: false, confirm_account: true },
 ];
 
 describe("the screen's request check (screen-request.ts) = Code.gs submitRequest", () => {
@@ -354,6 +420,43 @@ describe("the screen's request check (screen-request.ts) = Code.gs submitRequest
       expect(gs(input)).toEqual({ ok: false, error });
       expect(checkRequest({ schema_version: 1, id: ID, actor: OWNER, ...input }, ID, [OWNER], new Map())).toEqual({ ok: false, error });
     }
+  });
+
+  it("kit 0.12.11 [보내기]: send_now is the one difference - Code.gs refuses it; the web path keeps it with the fingerprint and the tick, the rest as Code.gs writes the same draft", () => {
+    const web = (input: unknown) => screenRequest(JSON.parse(JSON.stringify(input)), { actor: OWNER, kitVersion: "0.12.11", newId: () => ID, now: () => new Date("2026-10-27T00:00:00Z") });
+    const strip = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([k]) => !["via", "gs_version", "at", "send_now", "shown_sha256", "confirm_account"].includes(k)));
+    const sha = createHash("sha256").update("Hello", "utf8").digest("hex");
+    for (const draft of [
+      { kind: "MESSAGE_DRAFT", customer_id: "C1", text: " Hello " },
+      { kind: "BUYER_TG_DRAFT", buyer_code: "B1", text: "Hello" },
+      { kind: "TEMPLATE_DRAFT", customer_id: "C1", type_id: "T04", version: 1, lang: "en", erp_vids: ["v1"] },
+      { kind: "TEMPLATE_DRAFT", buyer_code: "B1", type_id: "T11", version: 2, lang: "ko", web_draft_id: "b".repeat(32), body: "Dear {{buyer_name}}, hi" },
+    ]) {
+      const asked = { ...draft, send_now: true, shown_sha256: sha, confirm_account: true };
+      expect([draft.kind, gs(asked)]).toEqual([draft.kind, { ok: false, error: SEND_NOW_WEB_ONLY }]);
+      const want = gs(draft);
+      const got = web(asked);
+      expect([draft.kind, want.ok, got.ok]).toEqual([draft.kind, true, true]);
+      const r = (got as { request: Record<string, unknown> }).request;
+      expect(r).toMatchObject({ send_now: true, shown_sha256: sha, confirm_account: true, via: "web", actor: OWNER });
+      expect(strip(r)).toEqual(strip((want as { request: Record<string, unknown> }).request));
+      expect(checkRequest(r, ID, [OWNER], new Map())).toMatchObject({ ok: true, request: { send_now: true, shown_sha256: sha, confirm_account: true } });
+      // the tick unticked is no tick
+      expect((web({ ...asked, confirm_account: false }) as { request: Record<string, unknown> }).request.confirm_account).toBeUndefined();
+    }
+    // the screen's refusals are the VM's words (the bad value in each side's own wording, as confirm_account's)
+    for (const [input, error] of [
+      [{ kind: "PROPOSAL_DRAFT", customer_id: "C1", inquiry_id: "Q1", vis: VIS, send_now: true, shown_sha256: sha }, SEND_NOW_PROPOSAL],
+      [{ kind: "DISPATCH_CANCEL", dispatch_id: "D1", send_now: true, shown_sha256: sha }, SEND_NOW_KINDS_ONLY],
+      [{ kind: "MESSAGE_DRAFT", customer_id: "C1", text: "Hello", send_now: true }, SHOWN_SHA_MISSING],
+      [{ kind: "MESSAGE_DRAFT", customer_id: "C1", text: "Hello", send_now: true, shown_sha256: sha.toUpperCase() }, SHOWN_SHA_MISSING],
+    ] as const) {
+      expect([input.kind, web(input)]).toEqual([input.kind, { ok: false, error }]);
+      expect([input.kind, checkRequest({ schema_version: 1, id: ID, actor: OWNER, via: "web", ...input }, ID, [OWNER], new Map())]).toEqual([input.kind, { ok: false, error }]);
+      expect([input.kind, gs(input)]).toEqual([input.kind, { ok: false, error: SEND_NOW_WEB_ONLY }]);
+    }
+    expect(web({ kind: "MESSAGE_DRAFT", customer_id: "C1", text: "Hello", send_now: "yes", shown_sha256: sha })).toEqual({ ok: false, error: "바로 보내기 값이 올바르지 않습니다" });
+    expect(web({ kind: "MESSAGE_DRAFT", customer_id: "C1", text: "Hello", send_now: true, shown_sha256: sha, confirm_account: "yes" })).toEqual({ ok: false, error: "계좌 확인 값이 올바르지 않습니다" });
   });
 });
 
@@ -556,6 +659,52 @@ describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it
     await bridge.runOnce();
     expect(store.json(`requests/${rej.json?.value}.done.json`)).toMatchObject({ ok: true });
     expect(store.json(`requests/${late.json?.value}.done.json`)).toMatchObject({ ok: false, error: "사용 중지된 계정입니다" });
+  });
+
+  it("kit 0.12.11 [보내기]: an approver's draft with send_now is written and approved by the bridge in one pass (web:<address>, 30 s to cancel); staff and viewers are refused before the bucket; [보내기 취소] the same way", async () => {
+    await seedTelegram(db);
+    const C = SEED_TG.customer_id;
+    const text = "Your Sorento leaves on Friday.";
+    const sha = createHash("sha256").update(text, "utf8").digest("hex");
+    const ask = { kind: "MESSAGE_DRAFT", customer_id: C, text, send_now: true, shown_sha256: sha };
+    // refused before anything is written: staff (the send approval is the approver's) and viewers (nothing at all)
+    const writes = store.writes.length;
+    const staff = await call(base, "/api/v1/requests", { token: asUser(STAFF), body: { req: ask } });
+    expect([staff.status, staff.json?.error?.code, staff.json?.error?.message]).toEqual([403, "role", WEB_APPROVAL_REFUSED]);
+    const viewer = await call(base, "/api/v1/requests", { token: asUser(VIEWER), body: { req: ask } });
+    expect([viewer.status, viewer.json?.error?.message]).toEqual([403, WEB_VIEWER_REFUSED]);
+    expect(store.writes.length).toBe(writes);
+    expect(wakes).toBe(0);
+    // staff's [승인 요청] of the same text still goes (it waits for the approver)
+    const plain = await call(base, "/api/v1/requests", { token: asUser(STAFF), body: { req: { kind: "MESSAGE_DRAFT", customer_id: C, text } } });
+    expect(plain.status).toBe(200);
+    // the approver's: in the bucket with the fingerprint, the bridge (Telegram sending on, the VM's 30 s window) makes and approves the draft
+    const sent = await call(base, "/api/v1/requests", { body: { req: { ...ask, actor: STAFF } } });
+    expect(sent.status).toBe(200);
+    const id = sent.json?.value as string;
+    expect(store.json(`requests/${id}.json`)).toMatchObject({ kind: "MESSAGE_DRAFT", actor: OWNER, via: "web", send_now: true, shown_sha256: sha });
+    const at = new Date("2026-10-11T02:00:00Z");
+    const tgBridge = new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => at, log: () => {}, telegramSend: true, sendDelaySeconds: 30 });
+    expect(await tgBridge.runOnce()).toMatchObject({ ok: 2, rejected: 0 });
+    expect((await call(base, "/api/v1/result", { body: { id } })).json?.value).toEqual({ schema_version: 1, id, ok: true, at: at.toISOString() });
+    const crm = new CrmRepository(db);
+    expect(await crm.getDispatch(`draft-${id}`)).toMatchObject({ status: "approved", drafted_by: `web:${OWNER}`, decided_by: `web:${OWNER}`, decision_note: SEND_NOW_NOTE });
+    expect(await crm.getDispatch(`draft-${plain.json?.value}`)).toMatchObject({ status: "pending_approval", drafted_by: `web:${STAFF}` });
+    const queued = await db.query<{ send_state: string; next_send_at: Date }>("SELECT send_state, next_send_at FROM crm_dispatches WHERE dispatch_id = $1", [`draft-${id}`]);
+    expect(queued.rows[0]).toEqual({ send_state: "queued", next_send_at: new Date(at.getTime() + 30_000) });
+    // [보내기 취소]: staff refused before the bucket, the approver's goes through
+    const w2 = store.writes.length;
+    const staffCancel = await call(base, "/api/v1/requests", { token: asUser(STAFF), body: { req: { kind: "DISPATCH_CANCEL", dispatch_id: `draft-${id}` } } });
+    expect([staffCancel.status, staffCancel.json?.error?.message]).toEqual([403, WEB_APPROVAL_REFUSED]);
+    expect(store.writes.length).toBe(w2);
+    const cancel = await call(base, "/api/v1/requests", { body: { req: { kind: "DISPATCH_CANCEL", dispatch_id: `draft-${id}` } } });
+    expect(cancel.status).toBe(200);
+    await tgBridge.runOnce();
+    expect((await call(base, "/api/v1/result", { body: { id: cancel.json?.value } })).json?.value).toMatchObject({ ok: true });
+    const after = await db.query<{ send_state: string; send_error: string }>("SELECT send_state, send_error FROM crm_dispatches WHERE dispatch_id = $1", [`draft-${id}`]);
+    expect(after.rows[0]).toEqual({ send_state: "failed", send_error: SEND_CANCELLED });
+    // nothing of the text or the fingerprint in the logs
+    expect(logs.join("\n")).not.toMatch(/Sorento|[0-9a-f]{64}/);
   });
 
   it("result · test · thumbs · thumb-pack read what Code.gs reads, with its checks", async () => {
@@ -808,6 +957,7 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
   let base: string;
   let dist: string;
   let store: MemStore;
+  let mirror: StateMirror;
   let bridge: CloudBridge;
   /** /api/v1/me answers this many 502s first (the relay or the VM out for a moment). */
   let meFails = 0;
@@ -830,7 +980,7 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
     await seedCloud(db);
     await new WebUserRepository(db).add(STAFF, "staff", "2026-10-25T00:00:00Z");
     store = new MemStore();
-    const mirror = new StateMirror(store);
+    mirror = new StateMirror(store);
     bridge = new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => new Date("2026-10-11T02:00:00Z"), log: () => {} });
     await bridge.runOnce();
     const verifier = new FirebaseTokenVerifier(PROJECT, new JwksCache({ fetch: fakeJwks().fetch }), () => NOW_S);
@@ -928,6 +1078,105 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
     expect(await n.page.locator("#loginBtn").isVisible()).toBe(false);
     expect(await n.page.locator("body").innerText()).not.toContain("Aziz");
     await n.page.close();
+  });
+
+  it("kit 0.12.11: an approver's [보내기] in a Telegram customer's composer is drafted and approved by the bridge at once (보냈습니다 — 30초 안에 [보내기 취소]) and [보내기 취소] stops it; staff see [승인 요청] only", async () => {
+    await seedTelegram(db);
+    // the VM with Telegram sending on and its 30 s cancel window (the request wakes this bridge)
+    bridge = new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => new Date("2026-10-11T02:00:00Z"), log: () => {}, telegramSend: true, sendDelaySeconds: 30 });
+    await bridge.runOnce();
+    const C = SEED_TG.customer_id;
+    const text = "Your Sorento leaves on Friday.";
+    const s1 = await open(STAFF, true);
+    await s1.page.waitForSelector("#rolePill");
+    await s1.page.click('nav button[data-tab="chat"]');
+    await s1.page.click(`button.contact[data-customer="${C}"]`);
+    await s1.page.waitForSelector("#draftSend");
+    expect(await s1.page.locator('section.thread [data-act="send-now"]').count()).toBe(0);
+    expect(await s1.page.locator("section.thread .winline").textContent()).toBe("Telegram — [승인 요청] 뒤 발송 승인에서 승인하면 회사 Telegram 계정으로 나갑니다");
+    expect(s1.problems).toEqual([]);
+    await s1.page.close();
+
+    const { page, problems } = await open(OWNER, true);
+    await page.waitForSelector("#rolePill");
+    await page.click('nav button[data-tab="chat"]');
+    await page.click(`button.contact[data-customer="${C}"]`);
+    const thread = page.locator("section.thread");
+    const now = thread.locator('button[data-act="send-now"]');
+    expect(await now.isVisible()).toBe(true);
+    expect(await thread.locator(".winline").textContent()).toBe("Telegram — [보내기]는 바로 회사 계정으로 보냅니다(30초 안 취소) · [승인 요청]은 발송 승인으로");
+    // no account in the text: no tick shown
+    await page.fill("#draftText", `  ${text}  `);
+    expect(await thread.locator("[data-now-account]").isHidden()).toBe(true);
+    await now.click();
+    await page.waitForFunction(() => /보냈습니다 — 30초 안에 \[보내기 취소\]/.test(document.getElementById("toast")?.textContent ?? ""), null, { timeout: 15_000 });
+    const asked = [...store.objects.keys()].filter((n) => /^requests\/[0-9a-f]{32}\.json$/.test(n)).map((n) => store.json(n)!);
+    expect(asked).toEqual([expect.objectContaining({ kind: "MESSAGE_DRAFT", customer_id: C, text, actor: OWNER, via: "web", send_now: true, shown_sha256: createHash("sha256").update(text, "utf8").digest("hex") })]);
+    const id = String(asked[0]!.id);
+    expect(await new CrmRepository(db).getDispatch(`draft-${id}`)).toMatchObject({ status: "approved", decided_by: `web:${OWNER}`, decision_note: SEND_NOW_NOTE });
+    // the composer: sent, [보내기 취소] until the sender takes it; the typed text is gone
+    const box = thread.locator('[data-send-now="queued"]');
+    await box.waitFor();
+    expect(await box.textContent()).toContain("보냈습니다 — 30초 안에 [보내기 취소]");
+    expect(await page.inputValue("#draftText")).toBe("");
+    await page.waitForSelector(`[data-dispatch-bubble="draft-${id}"] [data-act="send-cancel"]`);
+    await box.locator('[data-act="send-cancel"]').click();
+    await page.waitForFunction(() => /보내기를 취소했습니다/.test(document.getElementById("toast")?.textContent ?? ""), null, { timeout: 15_000 });
+    const row = await db.query<{ send_state: string; send_error: string }>("SELECT send_state, send_error FROM crm_dispatches WHERE dispatch_id = $1", [`draft-${id}`]);
+    expect(row.rows[0]).toEqual({ send_state: "failed", send_error: SEND_CANCELLED });
+    await page.waitForSelector('[data-send-now="failed"]');
+    expect(await thread.locator('[data-send-now="failed"]').textContent()).toBe(`보내지 못함: ${SEND_CANCELLED}`);
+    expect(await thread.locator(`[data-dispatch-bubble="draft-${id}"] [data-act="send-cancel"]`).count()).toBe(0);
+    expect(problems).toEqual([]);
+    await page.close();
+  });
+
+  it("kit 0.12.11: the template dialog's [보내기] - the text the screen showed (the VM's {{buyer_name}} kept as a slot) is the VM's, so the bridge approves it at once; staff's dialog has [승인 요청] only", async () => {
+    await seedTelegram(db);
+    const templates = new TemplateRepository(db);
+    await templates.seed("2026-10-10T00:00:00Z");
+    await templates.approve("all", "Owner Test", "2026-10-10T01:00:00Z");
+    bridge = new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => new Date("2026-10-11T02:00:00Z"), log: () => {}, telegramSend: true, sendDelaySeconds: 30 });
+    await bridge.runOnce();
+    const C = SEED_TG.customer_id;
+    const dlg = (p: any) => p.locator('dialog#dlg[data-kind="template"]');
+    const s1 = await open(STAFF, true);
+    await s1.page.waitForSelector("#rolePill");
+    await s1.page.click('nav button[data-tab="chat"]');
+    await s1.page.click(`button.contact[data-customer="${C}"]`);
+    await s1.page.locator('section.thread .composer button[data-act="template"]').click();
+    await dlg(s1.page).waitFor();
+    await dlg(s1.page).locator('[data-tpl="T10"] input').click();
+    expect(await dlg(s1.page).locator('button[data-act="tpl-send"]').isVisible()).toBe(true);
+    expect(await dlg(s1.page).locator('[data-act="send-now"]').count()).toBe(0);
+    expect(s1.problems).toEqual([]);
+    await s1.page.close();
+
+    const { page, problems } = await open(OWNER, true);
+    await page.waitForSelector("#rolePill");
+    await page.click('nav button[data-tab="chat"]');
+    await page.click(`button.contact[data-customer="${C}"]`);
+    await page.locator('section.thread .composer button[data-act="template"]').click();
+    await dlg(page).waitFor();
+    // T10 in English (the customer writes Russian): the name is the VM's to put in - the customer's own Telegram name
+    await dlg(page).locator('[data-tpl="T10"] input').click();
+    const shown = await page.inputValue("#tplText");
+    expect(shown).toBe("Hello {{buyer_name}},\n\nThank you for doing business with G9 AUTO TRADERS. If you have any questions, please feel free to contact us here at any time.");
+    // no G9 account in T10: no tick
+    expect(await dlg(page).locator("[data-now-account]").count()).toBe(0);
+    await dlg(page).locator("[data-tpl-send-now]").click();
+    await page.waitForFunction(() => /보냈습니다 — 30초 안에 \[보내기 취소\]/.test(document.getElementById("toast")?.textContent ?? ""), null, { timeout: 15_000 });
+    const asked = [...store.objects.keys()].filter((n) => /^requests\/[0-9a-f]{32}\.json$/.test(n)).map((n) => store.json(n)!);
+    expect(asked).toEqual([expect.objectContaining({ kind: "TEMPLATE_DRAFT", customer_id: C, type_id: "T10", lang: "en", via: "web", send_now: true, shown_sha256: createHash("sha256").update(shown, "utf8").digest("hex") })]);
+    expect(asked[0]!.body).toBeUndefined();
+    const id = String(asked[0]!.id);
+    expect(store.json(`requests/${id}.done.json`)).toEqual({ schema_version: 1, id, ok: true, at: "2026-10-11T02:00:00.000Z" });
+    expect(await new CrmRepository(db).getDispatch(`draft-${id}`)).toMatchObject({
+      status: "approved", decided_by: `web:${OWNER}`, decision_note: SEND_NOW_NOTE, body: shown.replace("{{buyer_name}}", `${SEED_TG.first_name} ${SEED_TG.last_name}`),
+    });
+    await page.locator('section.thread [data-send-now="queued"]').waitFor();
+    expect(problems).toEqual([]);
+    await page.close();
   });
 
   it("a VM that does not answer after sign-in shows why and [다시 시도] (no frozen sign-in page), at sign-in and at a reopened page", async () => {

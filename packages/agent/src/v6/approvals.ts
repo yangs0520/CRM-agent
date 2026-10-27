@@ -18,8 +18,8 @@
  *
  * Telegram (kit 0.10.0, PRD Q92 · Q95): approved Telegram messages are sent from the company account by the tg-user
  * service (MTProto) - only while TG_SEND_ENABLED is true on the VM. Then approving a Telegram dispatch also puts it in
- * the send queue (send_state queued, next_send_at = the approval time) in the same transaction; while it is false the
- * approval is refused (SendUnavailableError) and the dispatch waits, or is rejected.
+ * the send queue (send_state queued, next_send_at = the approval time + the cancel window, kit 0.12.11) in the same
+ * transaction; while it is false the approval is refused (SendUnavailableError) and the dispatch waits, or is rejected.
  *
  * Kit 0.12.0 (messages/gates.ts): a draft also passes the draft gates again at approval - the recipient still linked
  * to the draft's buyer (data.buyer_code, none counts: a link made, moved or removed since refuses it, so the buyer-wide
@@ -32,10 +32,17 @@
  *
  * A plan that carries a KOLON lot is approved like any other since kit 0.12.4 (owner 2026-10-19: "1:1 제시도 KOLON
  * 포함"); until 0.12.3 it was refused (KolonLotError, PRD §3 D27 ⑧).
+ *
+ * Kit 0.12.11 (owner 2026-10-26, PRD R18 A plan, Q178 가): every Telegram approval - the screens' [승인], the dedicated
+ * address's [보내기] and the admin page's 승인 — 보내기 - waits `sendDelaySeconds` (CRM_SEND_DELAY_SECONDS, 30 by default
+ * on the VM) before the tg-user sender may take it: next_send_at = the approval + n s. Until then `cancel` (the screens'
+ * [보내기 취소], DISPATCH_CANCEL) ends it - send_state failed, send_error SEND_CANCELLED, who in data.send_cancelled_by;
+ * a send the sender took (sending · sent) cannot be cancelled: the company account's message cannot be taken back.
+ * A cancelled send is no offer: the AAA marking, the METHOD 4 report and the deal moves leave it out (notCancelledSql).
  */
 import { buyerProposalWithdrawn, ACCOUNT_CONFIRM_REQUIRED, BUYER_PROPOSAL_WITHDRAWN, draftGates, DraftGateError, isProposalDraft, PROPOSAL_WITHDRAWN, proposalWithdrawn } from "../messages/gates.js";
 import type { Queryable } from "../storage/db.js";
-import { CrmRepository, DispatchStateError, type DispatchRow, type OutboxMessage } from "../storage/repository.js";
+import { CrmRepository, DispatchStateError, notCancelledSql, SEND_CANCELLED, type DispatchRow, type OutboxMessage } from "../storage/repository.js";
 import { tgSendEnabledFromEnv } from "../telegram/config.js";
 import { consentBlocks } from "./targeting.js";
 
@@ -46,6 +53,17 @@ export const WEB_RELEASE_SOURCE = "web-release";
 export const TG_SEND_REFUSED = "Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on";
 /** Why a draft to an ERP buyer is refused: a customer linked to the buyer (on any channel) withdrew consent. */
 export const BUYER_WITHDRAWN = "이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — 보내지 않습니다";
+export { notCancelledSql, SEND_CANCELLED };
+/**
+ * The decision note of a [보내기] (kit 0.12.11, cloud/bridge.ts sendNow - the dedicated address's approver made the draft
+ * and approved it in one press): the admin page and the screens show it.
+ */
+export const SEND_NOW_NOTE = "바로 보내기 — 전용 주소 로그인";
+/** Why a cancel is refused: the sender took it (sending) or it went (sent). */
+export const SEND_CANCEL_TOO_LATE = "이미 보내는 중이거나 보냈습니다 — 취소할 수 없습니다";
+/** Why a cancel is refused: not an approved Telegram send waiting for the sender (WhatsApp, still pending, failed, rejected). */
+export const SEND_CANCEL_NOTHING = "보낼 차례인 Telegram 발송이 아닙니다 — 취소할 것이 없습니다";
+
 /** Why an approval is refused: the recipient withdrew consent; and the same for a draft to an ERP buyer. */
 const RECIPIENT_WITHDRAWN = "받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요";
 const BUYER_WITHDRAWN_APPROVAL = "이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요";
@@ -99,6 +117,11 @@ export class SendUnavailableError extends Error {
   override name = "SendUnavailableError";
 }
 
+/** A cancel that cannot be done (kit 0.12.11): SEND_CANCEL_TOO_LATE, SEND_CANCEL_NOTHING or no such dispatch. */
+export class SendCancelError extends Error {
+  override name = "SendCancelError";
+}
+
 export interface Decider {
   by: string;
   note?: string | null;
@@ -109,6 +132,11 @@ export interface Decider {
 export interface DispatchApprovalOptions {
   /** TG_SEND_ENABLED: Telegram dispatches may be approved (and are queued for the tg-user sender). Default false. */
   telegramSend?: boolean;
+  /**
+   * Kit 0.12.11: the cancel window of a Telegram approval in seconds (CRM_SEND_DELAY_SECONDS - the VM's services pass
+   * 30 unless it is set): next_send_at = the approval + this. Default 0 (sent on the sender's next pass).
+   */
+  sendDelaySeconds?: number;
 }
 
 /** A named person (1-80 characters) and an optional note (≤ 200). */
@@ -123,6 +151,8 @@ const isTelegram = (row: DispatchRow | undefined): boolean => typeof row?.channe
 export class DispatchApprovals {
   /** Telegram dispatches can be approved and sent on this VM (TG_SEND_ENABLED). */
   readonly telegramSend: boolean;
+  /** Seconds between a Telegram approval and the time the sender may take it (the cancel window). */
+  readonly sendDelaySeconds: number;
 
   constructor(
     readonly repo: CrmRepository,
@@ -131,6 +161,8 @@ export class DispatchApprovals {
     opts: DispatchApprovalOptions = {},
   ) {
     this.telegramSend = opts.telegramSend === true;
+    const delay = opts.sendDelaySeconds ?? 0;
+    this.sendDelaySeconds = Number.isInteger(delay) && delay > 0 ? delay : 0;
   }
 
   /** Plans waiting for a decision, oldest first. */
@@ -197,19 +229,50 @@ export class DispatchApprovals {
   }
 
   /**
+   * Kit 0.12.11 (DISPATCH_CANCEL - the screens' [보내기 취소], the admin page's): an approved Telegram send the tg-user
+   * sender has not taken yet ends here - the row locked, send_state failed, send_error SEND_CANCELLED, who and when in
+   * data.send_cancelled_by · send_cancelled_at. "already" when it was cancelled before (the same request again); a send
+   * the sender took (sending) or sent is refused (SEND_CANCEL_TOO_LATE), anything else not waiting to be sent too.
+   */
+  async cancel(dispatchId: string, who: Pick<Decider, "by">): Promise<"cancelled" | "already"> {
+    const { by } = decider({ by: who.by });
+    const at = this.now();
+    return this.repo.db.transaction(async (tx) => {
+      const { rows } = await tx.query<{ status: string; send_state: string | null; send_error: string | null }>(
+        "SELECT status, send_state, send_error FROM crm_dispatches WHERE dispatch_id = $1 FOR UPDATE",
+        [dispatchId],
+      );
+      const r = rows[0];
+      if (!r) throw new SendCancelError("발송이 없습니다");
+      if (r.send_state === "failed" && r.send_error === SEND_CANCELLED) return "already";
+      if (r.send_state === "sending" || r.send_state === "sent") throw new SendCancelError(SEND_CANCEL_TOO_LATE);
+      if (r.status !== "approved" || r.send_state !== "queued") throw new SendCancelError(SEND_CANCEL_NOTHING);
+      await tx.query(
+        `UPDATE crm_dispatches SET send_state = 'failed', send_error = $2,
+                data = data || jsonb_build_object('send_cancelled_by', $3::text, 'send_cancelled_at', $4::text)
+          WHERE dispatch_id = $1`,
+        [dispatchId, SEND_CANCELLED, by, at],
+      );
+      return "cancelled";
+    });
+  }
+
+  /**
    * The approval of a Telegram dispatch (sending on): what CrmRepository.decideDispatch does - the row locked, still
    * pending, approved, its outbox message enqueued - and, in the same transaction, the send queue: send_state queued,
-   * next_send_at = the approval time (the tg-user sender picks it up on its next pass).
+   * next_send_at = the approval time + the cancel window (kit 0.12.11; the tg-user sender takes it on its first pass
+   * after that).
    */
   private async approveTelegram(id: string, who: { by: string; note: string | null; at: string }, message: OutboxMessage): Promise<void> {
+    const sendAt = new Date(Date.parse(who.at) + this.sendDelaySeconds * 1000).toISOString();
     await this.repo.db.transaction(async (tx) => {
       const { rows } = await tx.query<{ status: string }>("SELECT status FROM crm_dispatches WHERE dispatch_id = $1 FOR UPDATE", [id]);
       if (!rows[0]) throw new DispatchStateError(`dispatch ${id} not found`);
       if (rows[0].status !== "pending_approval") throw new DispatchStateError(`dispatch ${id} is already ${rows[0].status}`);
       await tx.query(
         `UPDATE crm_dispatches SET status = 'approved', decided_by = $2, decided_at = $3, decision_note = $4,
-                send_state = 'queued', next_send_at = $3, send_error = NULL WHERE dispatch_id = $1`,
-        [id, who.by, who.at, who.note],
+                send_state = 'queued', next_send_at = $5, send_error = NULL WHERE dispatch_id = $1`,
+        [id, who.by, who.at, who.note, sendAt],
       );
       await this.repo.enqueue(message, tx);
     });

@@ -10,7 +10,7 @@ import { ClaudeMessageClassifier, hitsFromExtraction, type ClaudeMessageLabeler 
 import { markSegments } from "../src/messages/display.js";
 import { AccountPinError } from "../src/parser/claude.js";
 import { AdminInputError, CrmRepository, MessageRepository, parseThresholdScope, SettingsStore, type Db, type MediaMeta } from "../src/storage/index.js";
-import { DispatchApprovals } from "../src/v6/approvals.js";
+import { DispatchApprovals, SEND_CANCEL_TOO_LATE, SEND_CANCELLED, SEND_NOW_NOTE } from "../src/v6/approvals.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 let db: Db;
@@ -195,6 +195,47 @@ describe("admin screen", () => {
     expect(page).toContain("승인 대기 0건");
     expect(page).toContain("승인했습니다");
     expect(page).toMatch(/D1<\/code><\/td><td>승인<\/td><td>kim/);
+  });
+
+  it("kit 0.12.11: a Telegram approval waits its cancel window - the card says so; 최근 결정 shows a [보내기] as such, 보낼 차례 with its time and [보내기 취소] (a name required), then why it was not sent", async () => {
+    await new Promise((r) => server.close(r));
+    const repo = new CrmRepository(db);
+    const approvals = new DispatchApprovals(repo, () => "2026-10-10T09:00:00.000Z", { telegramSend: true, sendDelaySeconds: 30 });
+    server = await startAdminServer(store, { port: 0, approvals });
+    await repo.upsertCustomer({ customer_id: "CTG-adm001", name: "Tg Buyer", channel: "telegram" });
+    for (const id of ["draft-adm-a", "draft-adm-b", "draft-adm-c"]) {
+      await repo.recordDispatch({ dispatch_id: id, inquiry_id: null, channel: "telegram", created_at: "2026-10-10T08:00:00Z", kind: "draft", subject: "직접 작성", body: "Hello", recipient_ids: ["CTG-adm001"], lot_keys: [], items: [], currency: null, drafted_by: "web:owner@example.com" });
+    }
+    let res = await call("GET", "/approvals");
+    expect(res.text).toContain("승인하면 회사 Telegram 계정에서 이 내용 그대로 보냅니다 (Telegram 발송기가 차례로 보냄 — 승인 뒤 30초 동안은 아래 최근 결정에서 [보내기 취소])");
+    // the dedicated address's [보내기] (cloud/bridge.ts sendNow): approved with its note; another approved here
+    await approvals.approve("draft-adm-a", { by: "web:owner@example.com", note: SEND_NOW_NOTE });
+    const token = csrfOf(res.text);
+    res = await call("POST", "/approvals/decide", form({ csrf: token, dispatch_id: "draft-adm-b", decision: "approve", by: "kim" }));
+    expect([res.status, res.headers.location]).toEqual([303, "/approvals?done=approved"]);
+    await approvals.approve("draft-adm-c", { by: "kim" });
+    await db.query("UPDATE crm_dispatches SET send_state = 'sent', sent_at = '2026-10-10T09:00:40Z' WHERE dispatch_id = 'draft-adm-c'");
+    const row = (page: string, id: string) => new RegExp(`<tr data-decided="${id}">[\\s\\S]*?</tr>`, "u").exec(page)?.[0] ?? "";
+    res = await call("GET", "/approvals");
+    expect(row(res.text, "draft-adm-a")).toContain("<td>승인 · 바로 보내기 — 전용 주소 로그인</td><td>web:owner@example.com</td>");
+    expect(row(res.text, "draft-adm-a")).toContain("보낼 차례 (30초 뒤 09:00:30 UTC)");
+    expect(row(res.text, "draft-adm-a")).toContain('<button type="submit" name="decision" value="cancel" class="sec">보내기 취소</button>');
+    expect(row(res.text, "draft-adm-b")).toMatch(/<td>승인<\/td><td>kim<\/td>/u);
+    expect(row(res.text, "draft-adm-c")).toContain("<td>보냄</td>");
+    expect(row(res.text, "draft-adm-c")).not.toContain("보내기 취소");
+    // a name is required; a send the sender took cannot be cancelled
+    res = await call("POST", "/approvals/decide", form({ csrf: token, dispatch_id: "draft-adm-a", decision: "cancel", by: " " }));
+    expect([res.status, res.text.includes("취소하는 사람 이름을 적어 주세요")]).toEqual([400, true]);
+    res = await call("POST", "/approvals/decide", form({ csrf: token, dispatch_id: "draft-adm-c", decision: "cancel", by: "kim" }));
+    expect([res.status, res.text.includes(SEND_CANCEL_TOO_LATE)]).toEqual([400, true]);
+    expect((await call("POST", "/approvals/decide", form({ dispatch_id: "draft-adm-a", decision: "cancel", by: "kim" }))).status).toBe(403);
+    res = await call("POST", "/approvals/decide", form({ csrf: token, dispatch_id: "draft-adm-a", decision: "cancel", by: "kim" }));
+    expect([res.status, res.headers.location]).toEqual([303, "/approvals?done=cancelled"]);
+    const page = (await call("GET", "/approvals?done=cancelled")).text;
+    expect(page).toContain("보내기를 취소했습니다 — 보내지 않습니다");
+    expect(row(page, "draft-adm-a")).toContain(`보내지 못함: ${SEND_CANCELLED}`);
+    expect(row(page, "draft-adm-a")).not.toContain("보내기 취소</button>");
+    expect((await repo.getDispatch("draft-adm-a"))).toMatchObject({ status: "approved", send_cancelled_by: "kim" });
   });
 
   it("approves a plan that carries KOLON lots like any other (kit 0.12.4, owner 2026-10-19 '1:1 제시도 KOLON 포함') - a mixed and a KOLON-only plan reach the outbox", async () => {

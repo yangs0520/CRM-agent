@@ -44,6 +44,9 @@
  * [승인 요청](MESSAGE_DRAFT · BUYER_TG_DRAFT · TEMPLATE_DRAFT)도 바로 보내지 않고 발송 승인 대기에 올립니다(WhatsApp 24시간 창 밖 ·
  *   수신 거부 고객 · Telegram 발송 꺼짐은 VM 이 거절). 정형 문구는 VM 이 ERP 값을 다시 읽어 만든 글이 보낼 글이고(화면 미리 보기는 참고),
  *   첨부 파일(계약서 · 사진)은 키트 0.13.0 부터 — 그 전에는 attachments 가 있는 요청을 거절합니다.
+ * 키트 0.12.11(R18 A안): 전용 주소(g9-crm.web.app)의 승인자는 [보내기] 한 번으로 초안 + 승인(send_now — Google 로그인 토큰이 승인의 증명).
+ *   이 화면(Apps Script)은 두 단계 그대로 — 요청의 actor 는 기록일 뿐 인증이 아니므로 send_now 를 거절합니다([승인 요청] → [승인]).
+ *   Telegram 승인은 모두 30초(VM CRM_SEND_DELAY_SECONDS) 뒤에 나가고, 그 안에 [보내기 취소](DISPATCH_CANCEL)로 멈출 수 있습니다.
  * ERP 자료(바이어 · 계약 · 대차)는 읽기만 합니다 — 고치는 곳은 ERP. 전체 번호 · Telegram 사용자 ID 는 ERP 바이어와 거기 이어진 고객만(Q91).
  *   화면은 채널(WhatsApp · Telegram)을 표시하고, 바이어에 이어지지 않은 Telegram 고객은 번호 대신 Telegram ID 끝 4자리(TG …1234)로 보여 줍니다.
  * 화면: 기본 = CRM 화면 · ?diag = 진단(버킷 연결 · 상태 파일 시각 · 버전 · 배포 주소)
@@ -67,7 +70,12 @@ var REQUEST_KINDS = ['DISPATCH_APPROVE', 'DISPATCH_REJECT', 'MESSAGE_RELABEL', '
   'DEAL_CREATE', 'DEAL_STAGE', 'DEAL_EDIT', 'CUSTOMER_NOTE', 'MESSAGE_DRAFT',
   'BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK',
   'TEMPLATE_DRAFT', 'STUDIO_REQUEST', 'STUDIO_PHOTOS', 'STUDIO_THUMBS', 'STUDIO_PICKS', 'MARK_SET', 'MARK_CLEAR', 'MARK_LIST',
-  'INQUIRY_SEARCH', 'PROPOSAL_DRAFT', 'SEARCH_THUMBS'];
+  'INQUIRY_SEARCH', 'PROPOSAL_DRAFT', 'SEARCH_THUMBS', 'DISPATCH_CANCEL'];
+/**
+ * [보내기](키트 0.12.11 — send_now: 초안과 승인을 한 번에)는 전용 주소에서만 — 이 화면의 요청은 actor 가 인증이 아니라서 받지 않음
+ * (packages/agent/src/cloud/screen-request.ts 와 다른 단 하나의 점)
+ */
+var SEND_NOW_WEB_ONLY = '바로 보내기는 전용 주소(g9-crm.web.app)에서만 — 이 화면은 [승인 요청] → [승인]';
 /** 바이어 · ERP 요청(키트 0.10.0) — 필드 검사는 buyerRequest_ */
 var BUYER_KINDS = ['BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK'];
 var MAX_BUYER_CODE_CHARS = 80;       // ERP 바이어 코드(crm_erp_buyers.code)
@@ -274,6 +282,8 @@ function getState(have) {
  *          web_draft_id?:string, manual?:{bl_no?:string, vessel?:string, eta?:string}, body?:string, vis?:string[],
  *          picks?:Array<{vis:string, job:string, idx?:number[], all?:boolean}>, picks_request?:string, inquiry_id?:string}} req
  *   DISPATCH_APPROVE: dispatch_id · confirm_account(true — 입금 계좌가 든 글을 '입금 계좌 = G9 계좌'로 확인함; 없으면 VM 이 그 글의 승인을 거절)
+ *   DISPATCH_CANCEL(키트 0.12.11): dispatch_id — 승인한 Telegram 발송을 보내기 전(취소 창 30초 · 보낼 차례)에 취소. 보내는 중 · 보낸 것은 VM 이 거절
+ *   send_now(키트 0.12.11 — 전용 주소의 [보내기])는 이 화면에서 받지 않음(SEND_NOW_WEB_ONLY)
  *   MESSAGE_STAGE(키트 0.12.6): message_id · stage(0 해당 없음 ~ 13) — 담당자가 고친 메시지 단계(분류 학습 자료 — 거래는 움직이지 않음)
  *   INQUIRY_TEST: text(문의, 2,000자까지) · date(AAA 날짜 YYYY-MM-DD — 고르면 그날 그대로, 비우면 경매 예정 · 진행 중 전체 + 회차 마감 전 유찰,
  *     날짜 제한 없음 — 키트 0.12.9) — 검색만, 발송 없음
@@ -327,6 +337,8 @@ function submitRequest(req) {
   if (REQUEST_KINDS.indexOf(kind) < 0) throw new Error('알 수 없는 요청: ' + kind.slice(0, 30));
   var actor = account_();
   if (!/^[^@\s]+@[^@\s]+$/.test(actor)) throw new Error('계정 이메일을 읽지 못했습니다 — appsscript.json 의 userinfo.email 권한을 승인하세요');
+  // [보내기](send_now)는 전용 주소에서만 — 토큰으로 증명된 승인자의 요청이어야 함(키트 0.12.11)
+  if (req.send_now != null && req.send_now !== false) throw new Error(SEND_NOW_WEB_ONLY);
   var o = { schema_version: 1, id: Utilities.getUuid().replace(/-/g, ''), kind: kind };
   if (kind === 'INQUIRY_TEST') {
     var text = String(req.text == null ? '' : req.text).trim();
@@ -366,7 +378,7 @@ function submitRequest(req) {
     markRequest_(kind, req, o);
   } else if (FLOW_KINDS.indexOf(kind) >= 0) {
     flowRequest_(kind, req, o);
-  } else if (kind === 'DISPATCH_APPROVE' || kind === 'DISPATCH_REJECT') {
+  } else if (kind === 'DISPATCH_APPROVE' || kind === 'DISPATCH_REJECT' || kind === 'DISPATCH_CANCEL') {
     o.dispatch_id = refId_(req.dispatch_id, '발송');
     if (kind === 'DISPATCH_APPROVE' && req.confirm_account != null) {
       // a draft with the G9 bank account in it (approvals.json account_included): the screen's '입금 계좌 = G9 계좌 확인' tick

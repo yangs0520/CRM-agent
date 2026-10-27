@@ -17,6 +17,8 @@ EnvironmentFile=-/etc/g9-crm/erp-auto.env
 # CRM_AUTO_SEARCH (`sudo g9crm search auto on|off`, kit 0.12.10 — no file = on): new customer inquiries searched by themselves
 EnvironmentFile=-/etc/g9-crm/auto-search.env
 EnvironmentFile=-/etc/g9-crm/tg-send.env
+# CRM_SEND_DELAY_SECONDS (`sudo g9crm tg send delay <초>`, kit 0.12.11 — no file = 30): a Telegram approval's cancel window
+EnvironmentFile=-/etc/g9-crm/send-delay.env
 EnvironmentFile=-/etc/g9-crm/studio-pages.env
 EnvironmentFile=-/srv/g9-crm/.creds/db.env
 # MQ (CRM_AMQP_URL · CRM_AMQP_CA): live AAA search X2 → X3; without it the norm/ 시험 대역 (or none) answers

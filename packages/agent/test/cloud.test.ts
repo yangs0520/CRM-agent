@@ -41,7 +41,10 @@ import { hitsFromExtraction, type ClaudeMessageLabeler } from "../src/messages/c
 import { QUEUE_LABELS } from "../src/trial/hits.js";
 import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { CrmRepository, DealRepository, MessageRepository, SettingsStore, type Db } from "../src/storage/index.js";
-import { BUYER_WITHDRAWN, DispatchApprovals, telegramSendFromEnv } from "../src/v6/approvals.js";
+import { BUYER_WITHDRAWN, DispatchApprovals, SEND_CANCEL_TOO_LATE, SEND_CANCELLED, telegramSendFromEnv } from "../src/v6/approvals.js";
+import { createHash } from "node:crypto";
+import { SEND_NOW_DIFFERS, SEND_NOW_HELD, SEND_NOW_KINDS_ONLY, SEND_NOW_NOTE, SEND_NOW_PROPOSAL, SEND_NOW_WEB_ONLY, SEND_NOW_WHATSAPP, sendNowHeld, SHOWN_SHA_MISSING } from "../src/cloud/bridge.js";
+import { WebUserRepository, WEB_APPROVAL_REFUSED } from "../src/storage/web-users.js";
 import { channelDecision } from "../src/v6/channels.js";
 import { KIT_VERSION } from "../src/version.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
@@ -2033,6 +2036,29 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     expect(done("draftOpt0002")).toMatchObject({ ok: false, error: "받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요" });
   });
 
+  it("kit 0.12.11: a Telegram offer moves its deal to 제시 once its cancel window is over - one cancelled before it went ([보내기 취소]) never", async () => {
+    await seed();
+    await seedTelegram(db);
+    const deals = new DealRepository(db);
+    const crm = new CrmRepository(db);
+    const C = SEED_TG.customer_id;
+    const at = (h: number, s = 0) => new Date(Date.UTC(2026, 9, 11, h, 0, s)).toISOString();
+    await deals.create({ customer_id: C, title: "쏘렌토", by: "kim", at: at(0) });
+    const offer = (id: string) =>
+      crm.recordDispatch({ dispatch_id: id, inquiry_id: null, channel: "telegram", created_at: at(1), subject: "[문의] 1대", body: "1. Kia Sorento", recipient_ids: [C], lot_keys: [SEED_KEY], currency: "KRW" });
+    await offer("D-tg-cancel");
+    await offer("D-tg-window");
+    const approvals = new DispatchApprovals(crm, () => at(3), { telegramSend: true, sendDelaySeconds: 30 });
+    await approvals.approve("D-tg-cancel", { by: "kim" });
+    expect(await approvals.cancel("D-tg-cancel", { by: "kim" })).toBe("cancelled");
+    expect(await deals.autoAdvance(at(3, 40))).toEqual([]);
+    expect(await crm.cancelledDispatchIds()).toEqual(new Set(["D-tg-cancel"]));
+    await approvals.approve("D-tg-window", { by: "kim" });
+    // inside the window it may still be cancelled: the deal waits
+    expect(await deals.autoAdvance(at(3, 10))).toEqual([]);
+    expect(await deals.autoAdvance(at(3, 31))).toEqual([{ deal_id: "D-0001", to: 3 }]);
+  });
+
   it("moves deals to 탐색 and 제시 by themselves (PRD Q73), never back", async () => {
     await seed();
     const deals = new DealRepository(db);
@@ -2432,11 +2458,12 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
     const decided = (id: string, status: string, by: string, at: string) => ({ dispatch_id: id, status, decided_by: by, decided_at: at });
     const tg = { customer_id: C, name: "Rustam Testov", channel: "telegram" };
     expect(st.approvals.recent_decided).toEqual([
-      { ...decided("D1", "approved", "lee", "2026-10-11T02:55:00.000Z"), customer: { customer_id: "C1", name: "Test Aziz", channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null },
-      { ...decided("DTG-fail", "approved", "kim", "2026-10-11T02:55:00.000Z"), customer: tg, send_state: "failed", sent_at: null, send_error: "받는 사람의 개인정보 설정 · 차단으로 보낼 수 없습니다(USER_PRIVACY_RESTRICTED)" },
-      { ...decided("DTG-sent", "approved", "kim", "2026-10-11T02:55:00.000Z"), customer: tg, send_state: "sent", sent_at: "2026-10-11T02:56:00.000Z", send_error: null },
-      { ...decided("DTG-wait", "approved", "kim", "2026-10-11T02:55:00.000Z"), customer: tg, send_state: "queued", sent_at: null, send_error: null },
-      { ...decided("D-nobody", "rejected", "kim", "2026-10-11T02:40:00.000Z"), customer: null, send_state: null, sent_at: null, send_error: null },
+      { ...decided("D1", "approved", "lee", "2026-10-11T02:55:00.000Z"), customer: { customer_id: "C1", name: "Test Aziz", channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null, send_at: null },
+      { ...decided("DTG-fail", "approved", "kim", "2026-10-11T02:55:00.000Z"), customer: tg, send_state: "failed", sent_at: null, send_error: "받는 사람의 개인정보 설정 · 차단으로 보낼 수 없습니다(USER_PRIVACY_RESTRICTED)", send_at: null },
+      { ...decided("DTG-sent", "approved", "kim", "2026-10-11T02:55:00.000Z"), customer: tg, send_state: "sent", sent_at: "2026-10-11T02:56:00.000Z", send_error: null, send_at: null },
+      // kit 0.12.11: a queued one says when the sender may take it (the approval + the cancel window - 0 s here)
+      { ...decided("DTG-wait", "approved", "kim", "2026-10-11T02:55:00.000Z"), customer: tg, send_state: "queued", sent_at: null, send_error: null, send_at: "2026-10-11T02:55:00.000Z" },
+      { ...decided("D-nobody", "rejected", "kim", "2026-10-11T02:40:00.000Z"), customer: null, send_state: null, sent_at: null, send_error: null, send_at: null },
     ]);
     // nothing of the messages or the cars
     const text = JSON.stringify(st.approvals.recent_decided);
@@ -3494,15 +3521,189 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect(checkRequest({ ...base, kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "  Hello  " }, base.id, [APPROVER])).toMatchObject({ ok: true, request: { buyer_code: KZ, text: "Hello" } });
     expect(checkRequest({ ...base, kind: "DEAL_ERP_LINK", deal_id: "D-0001", contract_no: " G9_20261001-1 " }, base.id, [APPROVER])).toMatchObject({ ok: true, request: { deal_id: "D-0001", contract_no: "G9_20261001-1" } });
     expect(checkRequest({ ...base, kind: "BUYER_UNLINK", customer_id: "C1", actor: "someone@example.com" }, base.id, [APPROVER])).toEqual({ ok: false, error: "승인 권한이 없는 계정입니다" });
-    expect(REQUEST_KINDS.slice(-18, -11)).toEqual(["BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK"]);
-    // kit 0.12.0 · 0.12.3 · 0.12.4 · 0.12.5 · 0.12.6 after them (the screen's Code.gs keeps the same order)
-    expect(REQUEST_KINDS.slice(-11)).toEqual(["TEMPLATE_DRAFT", "STUDIO_REQUEST", "STUDIO_PHOTOS", "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS"]);
+    expect(REQUEST_KINDS.slice(-19, -12)).toEqual(["BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK"]);
+    // kit 0.12.0 · 0.12.3 · 0.12.4 · 0.12.5 · 0.12.6 · 0.12.11 after them (the screen's Code.gs keeps the same order)
+    expect(REQUEST_KINDS.slice(-12)).toEqual(["TEMPLATE_DRAFT", "STUDIO_REQUEST", "STUDIO_PHOTOS", "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS", "DISPATCH_CANCEL"]);
     expect(STATE_FILES.photo_info).toBe("state/photo_info.json");
     expect(STATE_FILES.photo_picks).toBe("state/photo_picks.json");
     expect(STATE_FILES.marks).toBe("state/marks.json");
     expect(STATE_FILES.buyers).toBe("state/buyers.json");
     expect(["true", "1", " TRUE ", "false", "0", "", undefined].map((v) => telegramSendFromEnv({ TG_SEND_ENABLED: v }))).toEqual([true, true, true, false, false, false, false]);
     expect(() => telegramSendFromEnv({ TG_SEND_ENABLED: "yes" })).toThrow(/TG_SEND_ENABLED must be true or false/);
+  });
+});
+
+describe("[보내기] (kit 0.12.11, R18 A plan - send_now) and [보내기 취소] (DISPATCH_CANCEL)", () => {
+  const C = SEED_TG.customer_id;
+  const STAFF = "staff@example.com";
+  const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+  const crm = () => new CrmRepository(db);
+  /** The bridge as the cloud-sync service runs it: Telegram sending on, a 30 s cancel window. */
+  const pass = (o: Partial<CloudBridgeOptions> = {}) =>
+    new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, telegramSend: true, sendDelaySeconds: 30, ...o }).runOnce();
+  /** What the dedicated address's web API writes: via web, the proved address. */
+  const web = (id: string, body: Record<string, unknown>, actor = APPROVER) => request(id, { via: "web", gs_version: "web-0.12.11", actor, ...body });
+  const answer = (id: string) => gcs.json(`requests/${id}.done.json`) as CloudDone | null;
+  const row = async (id: string) =>
+    (await db.query<{ status: string; decided_by: string | null; decided_at: Date | null; decision_note: string | null; send_state: string | null; next_send_at: Date | null; send_error: string | null }>(
+      "SELECT status, decided_by, decided_at, decision_note, send_state, next_send_at, send_error FROM crm_dispatches WHERE dispatch_id = $1", [id],
+    )).rows[0];
+  const drafts = async () => (await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_dispatches WHERE dispatch_id LIKE 'draft-%'")).rows[0]!.n;
+
+  it("an approver's [보내기] on the dedicated address: the draft as [승인 요청] makes it and its approval in the same pass - web:<address>, the decision note, queued 30 s ahead; the same request again neither drafts nor approves twice", async () => {
+    await seed();
+    await seedTelegram(db);
+    web("sendNow00001", { kind: "MESSAGE_DRAFT", customer_id: C, text: "  The Sorento is ready.  ", send_now: true, shown_sha256: sha("The Sorento is ready.") });
+    const report = await pass();
+    expect([report.ok, report.rejected]).toEqual([1, 0]);
+    // done, nothing held: the screen says 보냈습니다
+    expect(answer("sendNow00001")).toMatchObject({ ok: true });
+    expect(answer("sendNow00001")!.result).toBeUndefined();
+    const d = (await crm().getDispatch("draft-sendNow00001"))!;
+    expect(d).toMatchObject({ kind: "draft", body: "The Sorento is ready.", drafted_by: `web:${APPROVER}`, status: "approved", decided_by: `web:${APPROVER}`, decision_note: SEND_NOW_NOTE, screen_sha256: sha("The Sorento is ready.") });
+    expect(await row("draft-sendNow00001")).toMatchObject({ send_state: "queued", next_send_at: new Date(NOW.getTime() + 30_000) });
+    // the screens see it: 보낼 차례 until 30 s after the approval, and who approved it
+    const st = gcs.json(STATE_FILES.approvals) as CloudApprovals;
+    expect(st.recent_decided.find((x) => x.dispatch_id === "draft-sendNow00001")).toMatchObject({ status: "approved", decided_by: `web:${APPROVER}`, send_state: "queued", send_at: "2026-10-11T03:00:30.000Z" });
+    expect((gcs.json(STATE_FILES.customers) as CloudCustomers).dispatches.find((x) => x.dispatch_id === "draft-sendNow00001")).toMatchObject({ send_state: "queued", send_at: "2026-10-11T03:00:30.000Z" });
+    // the request again (its answer lost - no claim, no done file): one draft, one approval, the same answer
+    const decidedAt = (await row("draft-sendNow00001"))!.decided_at;
+    await db.query("DELETE FROM crm_cloud_requests WHERE request_id = 'sendNow00001'");
+    gcs.objects.delete("requests/sendNow00001.done.json");
+    await pass({ now: () => new Date(NOW.getTime() + 60_000) });
+    expect(answer("sendNow00001")).toMatchObject({ ok: true });
+    expect(answer("sendNow00001")!.result).toBeUndefined();
+    expect(await drafts()).toBe(1);
+    expect((await row("draft-sendNow00001"))!.decided_at).toEqual(decidedAt);
+    // only the done file lost (the claim answered): answered again from the draft
+    gcs.objects.delete("requests/sendNow00001.done.json");
+    await pass();
+    expect(answer("sendNow00001")).toMatchObject({ ok: true });
+    expect(answer("sendNow00001")!.result).toBeUndefined();
+    // a request an earlier kit answered as apps-script:<x> is the same person's as web:<x> now (gap G3)
+    await db.query("UPDATE crm_dispatches SET decided_by = $1 WHERE dispatch_id = 'draft-sendNow00001'", [`apps-script:${APPROVER}`]);
+    await db.query("DELETE FROM crm_cloud_requests WHERE request_id = 'sendNow00001'");
+    gcs.objects.delete("requests/sendNow00001.done.json");
+    await pass();
+    expect(answer("sendNow00001")).toMatchObject({ ok: true });
+    expect(answer("sendNow00001")!.result).toBeUndefined();
+    // no secret, token or body in the request's answer
+    expect(JSON.stringify(answer("sendNow00001"))).not.toContain("Sorento");
+  });
+
+  it("refused before anything is made: the Apps Script screen's send_now, staff, sending off, a WhatsApp customer, a vehicle proposal, a missing fingerprint", async () => {
+    await seed();
+    await seedTelegram(db);
+    await new WebUserRepository(db).add(STAFF, "staff", NOW.toISOString());
+    const text = "Hello";
+    const asked = { kind: "MESSAGE_DRAFT", customer_id: C, text, send_now: true, shown_sha256: sha(text) };
+    request("sendNowGs001", asked); // the Apps Script screen's (no via)
+    web("sendNowSt001", asked, STAFF);
+    web("sendNowWa001", { ...asked, customer_id: "C1" });
+    web("sendNowPr001", { kind: "PROPOSAL_DRAFT", customer_id: "C1", inquiry_id: "Q1", vis: ["NA123456"], send_now: true, shown_sha256: sha(text) });
+    web("sendNowNo001", { kind: "MESSAGE_DRAFT", customer_id: C, text, send_now: true });
+    web("sendNowKd001", { kind: "CUSTOMER_NOTE", customer_id: C, note: "x", send_now: true, shown_sha256: sha(text) });
+    web("sendNowBd001", { ...asked, send_now: "yes" });
+    await pass();
+    expect(Object.fromEntries(["sendNowGs001", "sendNowSt001", "sendNowWa001", "sendNowPr001", "sendNowNo001", "sendNowKd001", "sendNowBd001"].map((id) => [id, answer(id)?.error ?? "ok"]))).toEqual({
+      sendNowGs001: SEND_NOW_WEB_ONLY,
+      sendNowSt001: WEB_APPROVAL_REFUSED,
+      sendNowWa001: SEND_NOW_WHATSAPP,
+      sendNowPr001: SEND_NOW_PROPOSAL,
+      sendNowNo001: SHOWN_SHA_MISSING,
+      sendNowKd001: SEND_NOW_KINDS_ONLY,
+      sendNowBd001: "바로 보내기 값이 잘못되었습니다",
+    });
+    // Telegram sending off: TG_SEND_REFUSED, as [승인 요청]
+    web("sendNowOff01", asked);
+    await pass({ telegramSend: false });
+    expect(answer("sendNowOff01")).toMatchObject({ ok: false, error: "Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on" });
+    expect(await drafts()).toBe(0);
+    expect((await db.query("SELECT 1 FROM crm_dispatches WHERE dispatch_id LIKE 'offer-%'")).rows).toEqual([]);
+    // staff's [승인 요청] (no send_now) still waits for the approver
+    web("sendNowSt002", { kind: "MESSAGE_DRAFT", customer_id: C, text }, STAFF);
+    await pass();
+    expect(await row("draft-sendNowSt002")).toMatchObject({ status: "pending_approval", decided_by: null, send_state: null });
+  });
+
+  it("the text shown is not the VM's (shown_sha256): no approval - the draft waits on the 발송 승인 card, the request is done with why; an approval blocked after the draft is made says why the same way", async () => {
+    await seed();
+    await seedTelegram(db);
+    web("sendNowDf001", { kind: "MESSAGE_DRAFT", customer_id: C, text: "Price is 18,000 USD", send_now: true, shown_sha256: sha("Price is 17,000 USD") });
+    await pass();
+    expect(answer("sendNowDf001")).toMatchObject({ ok: true, result: SEND_NOW_DIFFERS });
+    expect(await row("draft-sendNowDf001")).toMatchObject({ status: "pending_approval", send_state: null });
+    expect((gcs.json(STATE_FILES.approvals) as CloudApprovals).pending.map((p) => p.dispatch_id)).toContain("draft-sendNowDf001");
+    // a draft made (an earlier pass stopped before its approval), then the customer opted out: held with the reason
+    const text = "Still interested?";
+    await crm().recordDispatch({
+      dispatch_id: "draft-sendNowWd001", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "draft", subject: "직접 작성", body: text,
+      recipient_ids: [C], lot_keys: [], items: [], currency: null, drafted_by: `web:${APPROVER}`, screen_sha256: sha(text),
+    });
+    await new MessageRepository(db).addConsent({ customer_id: C, channel: "telegram", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: null, recorded_by: "test", at: "2026-10-11T02:50:00Z" });
+    web("sendNowWd001", { kind: "MESSAGE_DRAFT", customer_id: C, text, send_now: true, shown_sha256: sha(text) });
+    await pass();
+    expect(answer("sendNowWd001")).toMatchObject({ ok: true, result: sendNowHeld("받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요") });
+    expect(await row("draft-sendNowWd001")).toMatchObject({ status: "pending_approval" });
+    // its answer lost after that (the claim answered): said again from the draft - not approved
+    gcs.objects.delete("requests/sendNowWd001.done.json");
+    await pass();
+    expect(answer("sendNowWd001")).toMatchObject({ ok: true, result: SEND_NOW_HELD });
+  });
+
+  it("the buyer composer's [보내기] (BUYER_TG_DRAFT) goes to the buyer's Telegram customer at once; DISPATCH_CANCEL stops it inside its window - approvers on both screens, done again as done, too late once the sender took it", async () => {
+    await seed();
+    await seedTelegram(db);
+    await new WebUserRepository(db).add(STAFF, "staff", NOW.toISOString());
+    const KZ = "KZ.TEST BUYER";
+    const { rows } = await db.query<{ id: string }>("INSERT INTO crm_erp_imports (source, file_name, status) VALUES ('file', 'ledger.json', 'ok') RETURNING import_id::text AS id");
+    await db.query("INSERT INTO crm_erp_buyers (code, iso, name, phones, aliases, import_id) VALUES ($1, 'KZ', 'TEST BUYER', '{}'::text[], '[]'::jsonb, $2::bigint)", [KZ, rows[0]!.id]);
+    await db.query("INSERT INTO crm_buyer_links (customer_id, buyer_code, how, by) VALUES ($1, $2, 'manual', 'kim')", [C, KZ]);
+    const text = "Your car leaves on Friday.";
+    web("sendNowBy001", { kind: "BUYER_TG_DRAFT", buyer_code: KZ, text, send_now: true, shown_sha256: sha(text) });
+    await pass();
+    expect(answer("sendNowBy001")).toMatchObject({ ok: true });
+    expect(await crm().getDispatch("draft-sendNowBy001")).toMatchObject({ buyer_code: KZ, recipient_ids: [C], status: "approved", decided_by: `web:${APPROVER}`, decision_note: SEND_NOW_NOTE });
+    // staff may not cancel (the VM refuses what the web API would have refused already); an approver may, on either screen
+    web("cancelSt0001", { kind: "DISPATCH_CANCEL", dispatch_id: "draft-sendNowBy001" }, STAFF);
+    await pass();
+    expect(answer("cancelSt0001")).toMatchObject({ ok: false, error: WEB_APPROVAL_REFUSED });
+    web("cancelWb0001", { kind: "DISPATCH_CANCEL", dispatch_id: "draft-sendNowBy001" });
+    await pass();
+    request("cancelGs0001", { kind: "DISPATCH_CANCEL", dispatch_id: "draft-sendNowBy001" });
+    await pass();
+    expect([answer("cancelWb0001")?.ok, answer("cancelGs0001")?.ok]).toEqual([true, true]);
+    expect(await row("draft-sendNowBy001")).toMatchObject({ status: "approved", send_state: "failed", send_error: SEND_CANCELLED });
+    expect(await crm().getDispatch("draft-sendNowBy001")).toMatchObject({ send_cancelled_by: `web:${APPROVER}`, send_cancelled_at: NOW.toISOString() });
+    const decided = (gcs.json(STATE_FILES.approvals) as CloudApprovals).recent_decided.find((x) => x.dispatch_id === "draft-sendNowBy001");
+    expect(decided).toMatchObject({ send_state: "failed", send_error: SEND_CANCELLED, send_at: null });
+    // a send the sender took: too late
+    web("sendNowBy002", { kind: "BUYER_TG_DRAFT", buyer_code: KZ, text, send_now: true, shown_sha256: sha(text) });
+    await pass();
+    await db.query("UPDATE crm_dispatches SET send_state = 'sent', sent_at = $1 WHERE dispatch_id = 'draft-sendNowBy002'", [NOW.toISOString()]);
+    web("cancelWb0002", { kind: "DISPATCH_CANCEL", dispatch_id: "draft-sendNowBy002" });
+    request("cancelGs0002", { kind: "DISPATCH_CANCEL", dispatch_id: "D1" });
+    await pass();
+    expect(answer("cancelWb0002")).toMatchObject({ ok: false, error: SEND_CANCEL_TOO_LATE });
+    expect(answer("cancelGs0002")).toMatchObject({ ok: false, error: "보낼 차례인 Telegram 발송이 아닙니다 — 취소할 것이 없습니다" });
+  });
+
+  it("gap G3: what the dedicated address sends is recorded as web:<address>, the Apps Script screen's as apps-script:<address>", async () => {
+    await seed();
+    web("rejectWeb001", { kind: "DISPATCH_REJECT", dispatch_id: "D1", note: "test" });
+    await pass();
+    expect(await row("D1")).toMatchObject({ status: "rejected", decided_by: `web:${APPROVER}` });
+    // the same decision recorded by an earlier kit as apps-script:<x>: the request run again is done
+    await db.query("UPDATE crm_dispatches SET decided_by = $1 WHERE dispatch_id = 'D1'", [`apps-script:${APPROVER}`]);
+    await db.query("DELETE FROM crm_cloud_requests WHERE request_id = 'rejectWeb001'");
+    gcs.objects.delete("requests/rejectWeb001.done.json");
+    await pass();
+    expect(answer("rejectWeb001")).toMatchObject({ ok: true });
+    request("noteGs000001", { kind: "CUSTOMER_NOTE", customer_id: "C1", note: "from Apps Script" });
+    web("noteWeb00001", { kind: "CUSTOMER_NOTE", customer_id: "C1", note: "from the dedicated address" });
+    await pass();
+    const notes = (await db.query<{ actor: string }>("SELECT actor FROM crm_customer_notes ORDER BY id")).rows.map((r) => r.actor);
+    expect(notes).toEqual([`apps-script:${APPROVER}`, `web:${APPROVER}`]);
   });
 });
 

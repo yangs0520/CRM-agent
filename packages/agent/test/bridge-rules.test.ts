@@ -6,17 +6,19 @@
  * opted out - a STOP on WhatsApp too); DEAL_ERP_LINK never on a cancelled deal; and `crm cloud-sync` with a bad
  * erp.env value runs on with the ERP sync off (one line naming the variable). Synthetic data only.
  */
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { relinkBuyers } from "../src/buyers/link.js";
 import { main } from "../src/cli.js";
-import { CloudBridge, STATE_FILES, type CloudBridgeOptions } from "../src/cloud/bridge.js";
+import { CloudBridge, sendNowHeld, STATE_FILES, type CloudBridgeOptions } from "../src/cloud/bridge.js";
 import type { CloudBuyers } from "../src/cloud/buyers.js";
 import { GcsClient, metadataTokenProvider } from "../src/cloud/gcs.js";
 import { CrmRepository, DealRepository, MessageRepository, type Db } from "../src/storage/index.js";
 import { TelegramRepository } from "../src/storage/telegram.js";
+import { BUYER_LINK_CHANGED } from "../src/messages/gates.js";
 import { BUYER_WITHDRAWN } from "../src/v6/approvals.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 import { startGcsMock, type GcsMock } from "./helpers/gcs-mock.js";
@@ -145,6 +147,48 @@ describe("a buyer is one person across channels", () => {
     expect(answer("plainDraft02")).toBe("ok");
     expect((await crm.listDispatches()).find((d) => d.dispatch_id === "draft-plainDraft02")).toMatchObject({ buyer_code: KZ, recipient_ids: [KZ_TG] });
     expect((gcs.json(STATE_FILES.buyers) as CloudBuyers).buyers.map((b) => b.code)).toEqual([KZ]);
+  });
+});
+
+describe("kit 0.12.11 [보내기] (send_now): the buyer as one person, the buyer link", () => {
+  const sha = (t: string) => createHash("sha256").update(t, "utf8").digest("hex");
+  const text = "Your Sorento is ready.";
+  /** The dedicated address's [보내기] request. */
+  const sendNow = (id: string, body: Record<string, unknown>) => request(id, { via: "web", send_now: true, shown_sha256: sha(text), text, ...body });
+  /** A draft an earlier pass of the same [보내기] made before it stopped (its approval not done). */
+  const madeBefore = (id: string) =>
+    crm.recordDispatch({
+      dispatch_id: `draft-${id}`, inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "draft", subject: "직접 작성", body: text,
+      recipient_ids: [KZ_TG], lot_keys: [], items: [], currency: null, drafted_by: `web:${APPROVER}`, buyer_code: KZ, screen_sha256: sha(text),
+    });
+  const status = async (id: string) => (await crm.getDispatch(id))?.status ?? null;
+
+  it("the buyer-wide opt-out refuses [보내기] before its draft; a buyer opted out or a buyer link changed after the draft was made leaves it unapproved - the request done with why", async () => {
+    await seedBuyer();
+    await stop(KZ_WA, "whatsapp", "2026-10-11T02:45:00Z", "wamid.STOP1");
+    sendNow("sendNowBw001", { kind: "BUYER_TG_DRAFT", buyer_code: KZ });
+    sendNow("sendNowBw002", { kind: "MESSAGE_DRAFT", customer_id: KZ_TG });
+    await pass();
+    expect([answer("sendNowBw001"), answer("sendNowBw002")]).toEqual([BUYER_WITHDRAWN, BUYER_WITHDRAWN]);
+    expect(await crm.listDispatches()).toEqual([]);
+    // they write on WhatsApp again; a draft made, then a second STOP before its approval
+    await messages.touchWindow(KZ_WA, "2026-10-11T02:50:00Z", null);
+    await madeBefore("sendNowOp001");
+    await stop(KZ_WA, "whatsapp", "2026-10-11T02:55:00Z", "wamid.STOP2");
+    sendNow("sendNowOp001", { kind: "BUYER_TG_DRAFT", buyer_code: KZ });
+    await pass();
+    expect(done("sendNowOp001")).toMatchObject({ ok: true, result: sendNowHeld("이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요") });
+    expect(await status("draft-sendNowOp001")).toBe("pending_approval");
+    // they write again; a draft made, then a person unlinks the Telegram customer from the buyer (a manual row without one)
+    await messages.touchWindow(KZ_WA, "2026-10-11T02:58:00Z", null);
+    await madeBefore("sendNowLk001");
+    await db.query("UPDATE crm_buyer_links SET buyer_code = NULL, how = 'manual' WHERE customer_id = $1", [KZ_TG]);
+    sendNow("sendNowLk001", { kind: "MESSAGE_DRAFT", customer_id: KZ_TG });
+    await pass();
+    expect(done("sendNowLk001")).toMatchObject({ ok: true, result: sendNowHeld(BUYER_LINK_CHANGED) });
+    expect(await status("draft-sendNowLk001")).toBe("pending_approval");
+    // nothing went to the send queue
+    expect((await db.query("SELECT 1 FROM crm_dispatches WHERE send_state IS NOT NULL")).rows).toEqual([]);
   });
 });
 

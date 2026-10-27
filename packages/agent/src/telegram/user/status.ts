@@ -21,6 +21,7 @@
  * tgBotChecks turns them into the Korean lines `crm tg-user-status`, `crm tg-status` and buyers.json show.
  */
 import type { Queryable } from "../../storage/db.js";
+import { SEND_CANCELLED } from "../../storage/repository.js";
 import { TG_SENT_LOGGED_BY } from "../../storage/telegram.js";
 import { kstTime, plain } from "../../whatsapp/onboarding.js";
 import { last4, TG_USER_ID_RE } from "./api.js";
@@ -103,14 +104,17 @@ export async function clearSyncRequest(q: Queryable, seen: string): Promise<void
   await q.query("UPDATE crm_tg_account_status SET data = data - 'sync_requested', updated_at = now() WHERE id = 1 AND data->>'sync_requested' = $1", [seen]);
 }
 
-/** Telegram dispatches: sent this KST day, waiting to be sent, failed in the last 24 hours. */
+/**
+ * Telegram dispatches: sent this KST day, waiting to be sent, failed in the last 24 hours (kit 0.12.11: a send cancelled
+ * before it went - [보내기 취소] - is no failure).
+ */
 export async function sendCounts(q: Queryable, now: Date): Promise<{ sent_today: number; queued: number; failed_24h: number }> {
   const { rows } = await q.query<{ sent_today: number; queued: number; failed_24h: number }>(
     `SELECT count(*) FILTER (WHERE send_state = 'sent' AND sent_at >= $1::timestamptz)::int AS sent_today,
             count(*) FILTER (WHERE send_state IN ('queued', 'sending') AND status = 'approved')::int AS queued,
-            count(*) FILTER (WHERE send_state = 'failed' AND next_send_at >= $2::timestamptz)::int AS failed_24h
+            count(*) FILTER (WHERE send_state = 'failed' AND next_send_at >= $2::timestamptz AND send_error IS DISTINCT FROM $3)::int AS failed_24h
        FROM crm_dispatches WHERE channel = 'telegram' AND send_state IS NOT NULL`,
-    [kstDayStartOf(now), new Date(now.getTime() - 86_400_000).toISOString()],
+    [kstDayStartOf(now), new Date(now.getTime() - 86_400_000).toISOString(), SEND_CANCELLED],
   );
   return rows[0] ?? { sent_today: 0, queued: 0, failed_24h: 0 };
 }

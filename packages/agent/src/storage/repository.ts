@@ -45,6 +45,23 @@ export interface DispatchRow extends Record<string, unknown> {
   decision_note: string | null;
 }
 
+/**
+ * send_error of a Telegram send cancelled before it went (kit 0.12.11 - DISPATCH_CANCEL, v6/approvals.ts cancel): the
+ * tg-user sender's own failures never say it.
+ */
+export const SEND_CANCELLED = "보내기 전에 취소함";
+
+/**
+ * SQL: the dispatch `alias` was not cancelled before it went (send_error SEND_CANCELLED) - and, with `now` (an SQL
+ * expression of the time), is not a Telegram send still inside its cancel window (queued, next_send_at after `now`):
+ * what reads approved offers as sent ones (the AAA marking, the deal moves) waits until the window is over. The text
+ * holds no quote.
+ */
+export function notCancelledSql(alias: string, now?: string): string {
+  const cancelled = `(${alias}.send_state IS DISTINCT FROM 'failed' OR ${alias}.send_error IS DISTINCT FROM '${SEND_CANCELLED}')`;
+  return now ? `${cancelled} AND (${alias}.send_state IS DISTINCT FROM 'queued' OR ${alias}.next_send_at <= ${now})` : cancelled;
+}
+
 /** The dispatch is not waiting for a decision (already approved or rejected, or unknown). */
 export class DispatchStateError extends Error {
   override name = "DispatchStateError";
@@ -304,6 +321,12 @@ export class CrmRepository {
       [status ?? null],
     );
     return rows.map(dispatchRow);
+  }
+
+  /** Dispatches whose Telegram send was cancelled before it went (kit 0.12.11 - no offer: METHOD 4 leaves them out). */
+  async cancelledDispatchIds(): Promise<Set<string>> {
+    const { rows } = await this.db.query<{ dispatch_id: string }>("SELECT dispatch_id FROM crm_dispatches d WHERE NOT " + notCancelledSql("d"));
+    return new Set(rows.map((r) => r.dispatch_id));
   }
 
   /** One dispatch with its approval state; null when there is none. */

@@ -44,7 +44,10 @@
 #   tg user                    회사 Telegram 계정(MTProto): 연결 · 연락처(바이어와 맞은 것만 저장) · 발송 · 오류 — '!!' 줄은
 #                              tg status 와 같음(0.12.10)
 #   tg contacts                회사 계정 연락처 다시 읽기 요청 → 10초 뒤 tg user
-#   tg send [on|off]           화면에서 승인한 Telegram 메시지를 회사 계정으로 보내기 켬 · 끔(tg-send.env) — 없으면 지금 상태
+#   tg send [on|off]           화면에서 승인한(전용 주소 승인자의 [보내기] 포함) Telegram 메시지를 회사 계정으로 보내기 켬 · 끔
+#                              (tg-send.env) — 없으면 지금 상태
+#   tg send delay [<초>]       승인한 Telegram 메시지가 나가기 전 취소 창(키트 0.12.11 — 그동안 화면 · 관리 화면의 [보내기 취소]):
+#                              0 ~ 600초(send-delay.env, 없으면 30 · 0 = 곧바로) — 없으면 지금 값
 #   privacy                    회사 이름 · 연락 이메일 → 개인정보처리방침 <공개 주소>/privacy
 #   erp drive <폴더 URL 또는 ID>   ERP 마감 원장 폴더(Google Drive) 확인 → yes → 자동 읽기(30분마다 최신 마감 원장)
 #   erp drive [off]            지금 폴더와 공유 대상(뷰어) 주소 · off 는 자동 읽기 끔
@@ -156,7 +159,8 @@ TG_PREV_MARK="$CRM_ROOT/.tg-webhook-prev"
 #                     CRM_WEB_POSTS_APPROVAL (crm | web-key) ·          studio (crmRemovePage - kit 0.12.4) · studio-sync ·
 #                     CRM_WEB_POSTS_HANDOFF (on | off - web-posts)      web-sync · web-approval · web-posts
 # Public, non-secret: $ETC_DIR/crm.env (CRM_WEBHOOK_MODE · CRM_PUBLIC_URL …) and $ETC_DIR/wa-app.env (WA_APP_ID · WA_ES_CONFIG_ID);
-# $ETC_DIR/erp.env (ERP_DRIVE_FOLDER — erp drive), $ETC_DIR/tg-send.env (TG_SEND_ENABLED — tg send) and
+# $ETC_DIR/erp.env (ERP_DRIVE_FOLDER — erp drive), $ETC_DIR/tg-send.env (TG_SEND_ENABLED — tg send),
+# $ETC_DIR/send-delay.env (CRM_SEND_DELAY_SECONDS — tg send delay, kit 0.12.11; sync and admin) and
 # $ETC_DIR/studio-pages.env (STUDIO_CUSTOMER_PAGES — studio pages; sync, admin and studio · STUDIO_PAGE_KEEP_DAYS —
 # studio pages keep; the studio service's deal-end removal), which the setup keeps (it rewrites crm.env only): the units
 # load them after crm.env.
@@ -937,22 +941,70 @@ tg_send_queue_line() {
   else echo "  보낼 차례: 기록 없음 — sudo g9crm tg user"; fi
 }
 
+# $ETC_DIR/send-delay.env (0644 root, kept across setup runs): CRM_SEND_DELAY_SECONDS=<0-600> - kit 0.12.11 (PRD R18,
+# Q178): an approved Telegram message waits that long - its cancel window, the screens' and the admin page's
+# [보내기 취소] - before g9-crm-tg-user takes it. Read by what approves (sync, admin: next_send_at = the approval + n s).
+# No file = 30; 0 = the sender's next pass, as before 0.12.11.
+send_delay_value() {
+  local v=""
+  if [ -r "$ETC_DIR/send-delay.env" ]; then v="$(sed -n 's/^CRM_SEND_DELAY_SECONDS=//p' "$ETC_DIR/send-delay.env" | tail -n 1)"; fi
+  v="${v//[[:space:]]/}"
+  printf '%s' "${v:-30}"
+}
+# the window as the status lines say it: n초 · 없음(0) · a value the services refuse to start with (telegram/config.ts
+# sendDelayFromEnv - 0 to 600 whole seconds) said so
+send_delay_label() {
+  local v
+  v="$(send_delay_value)"
+  if [[ "$v" =~ ^(0|[1-9][0-9]{0,2})$ ]] && [ "$v" -le 600 ]; then
+    if [ "$v" = 0 ]; then printf '없음(0초 — 승인하면 곧바로)'; else printf '%s초' "$v"; fi
+  else
+    printf '%s(값이 이상함 — sudo g9crm tg send delay 30)' "${v//[[:cntrl:]]/?}"
+  fi
+}
+send_delay_write() {
+  install -d -m 755 "$ETC_DIR"
+  printf '# G9 CRM — Telegram 승인 뒤 보내기 전 취소 창(초), written by sudo g9crm tg send delay (setup keeps it)\nCRM_SEND_DELAY_SECONDS=%s\n' "$1" > "$ETC_DIR/send-delay.env.new"
+  chmod 644 "$ETC_DIR/send-delay.env.new"; mv -f "$ETC_DIR/send-delay.env.new" "$ETC_DIR/send-delay.env"
+}
+send_delay_usage() { echo "sudo g9crm tg send delay [<초>]   (0 ~ 600, 0 = 곧바로 · 없으면 지금 값)"; }
+# tg send delay [<초>]: without a number the window now; 0-600 written and what approves (sync, admin) restarted - the
+# approvals made from then on wait the new time (one already queued keeps its own)
+send_delay() {
+  local n
+  case "$#" in
+    0) echo "보내기 전 취소 창: $(send_delay_label) (CRM_SEND_DELAY_SECONDS — $ETC_DIR/send-delay.env, 없으면 30초) — 승인한 Telegram 메시지는 그동안 화면 · 관리 화면의 [보내기 취소]로 멈출 수 있습니다" ;;
+    1)
+      if ! [[ "$1" =~ ^(0|[1-9][0-9]{0,2})$ ]] || [ "$1" -gt 600 ]; then send_delay_usage; exit 2; fi
+      n="$1"
+      send_delay_write "$n"
+      if [ "$n" = 0 ]; then echo "보내기 전 취소 창을 없앴습니다(CRM_SEND_DELAY_SECONDS=0) — 승인한 Telegram 메시지는 곧바로 나가고 [보내기 취소]는 할 수 없습니다"
+      else echo "보내기 전 취소 창을 ${n}초로 바꿨습니다(CRM_SEND_DELAY_SECONDS=$n) — 이제부터 승인한 Telegram 메시지는 ${n}초 뒤에 나가고 그 안에 [보내기 취소]로 멈출 수 있습니다"; fi
+      restart_enabled g9-crm-sync g9-crm-admin ;;
+    *) send_delay_usage; exit 2 ;;
+  esac
+}
+
 # tg send [on|off]: TG_SEND_ENABLED for the services that draft and approve (sync, admin) and send (tg-user). on and off
 # also show the queue as the account's service last recorded it; approvals left waiting by off go out at the next on
-# (the sender skips those older than 72 hours).
+# (the sender skips those older than 72 hours). tg send delay (kit 0.12.11): the cancel window (send_delay).
 tg_send() {
-  local v q
+  local v q d
   case "$#:${1:-}" in
     0:)
       v="$(tg_send_value)"
       echo "Telegram 발송: $(tg_send_label) (TG_SEND_ENABLED=${v//[[:cntrl:]]/?} — $ETC_DIR/tg-send.env)"
       if [ -s "$CREDS/tg-user.env" ]; then echo "회사 Telegram 세션: 있음 — 켜기 · 끄기: sudo g9crm tg send on|off"
-      else echo "회사 Telegram 세션: 없음 — 보내려면 먼저 sudo g9crm cred set tg-user"; fi ;;
+      else echo "회사 Telegram 세션: 없음 — 보내려면 먼저 sudo g9crm cred set tg-user"; fi
+      echo "보내기 전 취소 창: $(send_delay_label) — 바꾸기: sudo g9crm tg send delay <초>" ;;
+    *:delay) shift; send_delay "$@" ;;
     1:on)
       [ -s "$CREDS/tg-user.env" ] || { echo "먼저 sudo g9crm cred set tg-user — 회사 Telegram 세션이 없어 보낼 수 없습니다. 바꾼 것 없음"; exit 1; }
       q="$(tg_send_queue_line)"
       tg_send_write true
-      echo "Telegram 발송을 켰습니다(TG_SEND_ENABLED=true) — 화면에서 승인한 Telegram 메시지만 회사 계정으로 보냅니다(자동 발송 없음)"
+      d="$(send_delay_value)"
+      if [[ "$d" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$d" -le 600 ]; then d=" · 승인 뒤 ${d}초 안에는 [보내기 취소]"; else d=""; fi
+      echo "Telegram 발송을 켰습니다(TG_SEND_ENABLED=true) — 화면에서 승인했거나 승인자가 전용 주소에서 [보내기]한 Telegram 메시지만 회사 계정으로 보냅니다(자동 발송 없음${d})"
       printf '%s\n' "$q"
       restart_enabled g9-crm-sync g9-crm-admin g9-crm-tg-user ;;
     1:off)
@@ -962,7 +1014,7 @@ tg_send() {
       printf '%s\n' "$q"
       echo "승인했지만 아직 보내지 않은 Telegram 메시지는 남아 있다가 다시 켜면 나갑니다 — 72시간이 지난 승인은 보내지 않습니다"
       restart_enabled g9-crm-sync g9-crm-admin g9-crm-tg-user ;;
-    *) echo "sudo g9crm tg send [on|off]   (없으면 지금 상태)"; exit 2 ;;
+    *) echo "sudo g9crm tg send [on|off] | tg send delay [<초>]   (없으면 지금 상태)"; exit 2 ;;
   esac
 }
 
@@ -1502,6 +1554,7 @@ case "${1:-}" in
     studio_status
     stage_status
     echo "[발송] WA_SEND_ENABLED=$(setting WA_SEND_ENABLED) · TG_SEND_ENABLED=$(tg_send_value) (false = 아무것도 보내지 않음)"
+    echo "  Telegram 승인 뒤 보내기 전 취소 창 $(send_delay_label) (CRM_SEND_DELAY_SECONDS — sudo g9crm tg send delay <초>)"
     web_status
     webhook_status
     link_status
@@ -1709,7 +1762,7 @@ case "${1:-}" in
         sleep "$TG_CONTACTS_WAIT"
         crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-user-status ;;
       send) shift 2; tg_send "$@" ;;
-      *) echo "sudo g9crm tg webhook [--force] | tg webhook off | tg status | tg allow <사용자 ID> | tg deny <사용자 ID> | tg media-retry | tg user | tg contacts | tg send [on|off]"; exit 2 ;;
+      *) echo "sudo g9crm tg webhook [--force] | tg webhook off | tg status | tg allow <사용자 ID> | tg deny <사용자 ID> | tg media-retry | tg user | tg contacts | tg send [on|off] | tg send delay [<초>]"; exit 2 ;;
     esac ;;
   privacy) privacy_page ;;
   erp)
@@ -1779,7 +1832,7 @@ case "${1:-}" in
         esac ;;
       *) echo "사용: sudo g9crm web | web user list | web user add <Google 이메일> <approver|staff|viewer> | web user off <Google 이메일>"; exit 2 ;;
     esac ;;
-  sync) crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$ETC_DIR/erp-auto.env" "$ETC_DIR/auto-search.env" "$ETC_DIR/tg-send.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" -- cloud-sync --once ;;
+  sync) crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$ETC_DIR/erp-auto.env" "$ETC_DIR/auto-search.env" "$ETC_DIR/tg-send.env" "$ETC_DIR/send-delay.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" -- cloud-sync --once ;;
   migrate) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- migrate ;;
   version) echo "키트 $(cat "$CRM_ROOT/.kit_version" 2>/dev/null || echo 기록 없음) · crm $(crm_with "$ETC_DIR/crm.env" -- version 2>/dev/null || echo ?)" ;;
   ""|-h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' ;;
