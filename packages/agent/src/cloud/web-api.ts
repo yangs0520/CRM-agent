@@ -3,9 +3,10 @@
  * → Cloud Run g9-crm-api (caddy, /api/v1/* only) → Direct VPC egress → this listener on the CRM VM's internal address
  * (`crm cloud-sync --web <port>`, the same process as the bucket bridge).
  *
- * It answers the six functions the Apps Script screen calls (Code.gs) with the same answers, so the one Index.html
+ * It answers the functions the Apps Script screen calls (Code.gs) with the same answers, so the one Index.html
  * runs on both paths: getState → state · submitRequest → requests · requestResult → result · getTest → test ·
- * getThumbs → thumbs · getThumbPack → thumb-pack, and me (who signed in, with what role).
+ * getThumbs → thumbs · getThumbPack → thumb-pack · getMediaPreview → media-preview (kit 0.12.11 ②: a customer image's
+ * screen copy - approvers and staff, never viewers), and me (who signed in, with what role).
  *
  *   - every call is POST with a JSON body (identifiers never ride in the address, so Cloud Run's request log holds
  *     paths and status codes only); answers are {value} or {error: {code, message}} with Cache-Control: no-store
@@ -26,11 +27,12 @@ import type { Db } from "../storage/db.js";
 import { roleRefusal, webAccess, WebUserRepository, WEB_ROLE_NAME, type WebRole } from "../storage/web-users.js";
 import type { ObjectStore } from "./gcs.js";
 import { STATE_FILES } from "./bridge.js";
+import { isPreviewIdx, MESSAGE_ID_RE, previewObjectName, PREVIEW_VIEWER_REFUSED } from "../messages/previews.js";
 import { screenRequest } from "./screen-request.js";
 import { bearerToken, TokenError, type VerifiedToken } from "./web-auth.js";
 
 export const WEB_API_PREFIX = "/api/v1/";
-export const WEB_ROUTES = ["me", "state", "requests", "result", "test", "thumbs", "thumb-pack"] as const;
+export const WEB_ROUTES = ["me", "state", "requests", "result", "test", "thumbs", "thumb-pack", "media-preview"] as const;
 export type WebRoute = (typeof WEB_ROUTES)[number];
 export const MAX_WEB_BODY_BYTES = 64 * 1024;
 /** The port the kit opens (8791 = the webhook caddy, 8792 = wa-connect, 8793 = tg-webhook, 8765 = the admin screen). */
@@ -328,6 +330,15 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
         if (typeof k !== "number" || !Number.isInteger(k) || k < 1 || k > MAX_THUMB_PACK) throw new HttpError(400, "bad_request", "묶음 번호 오류");
         // Code.gs getThumbPack hands the text over as it is (the screen checks it)
         return ok(await opts.store.getText(`thumbs/${job}/${vis}/${k}.json`));
+      }
+      case "media-preview": {
+        // kit 0.12.11 ②: customers' images are shown to approvers and staff only - the viewer role gets none
+        if (who.role === "viewer") throw new HttpError(403, "role", PREVIEW_VIEWER_REFUSED);
+        const id = typeof body.message_id === "string" ? body.message_id : "";
+        if (!MESSAGE_ID_RE.test(id)) throw new HttpError(400, "bad_request", "메시지 번호 오류");
+        if (!isPreviewIdx(body.idx)) throw new HttpError(400, "bad_request", "첨부 번호 오류");
+        // Code.gs getMediaPreview hands the text over as it is (the screen checks it); none (14 days past) → null
+        return ok(await opts.store.getText(previewObjectName(id, body.idx)));
       }
     }
   }

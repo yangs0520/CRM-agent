@@ -70,6 +70,11 @@ export const TgFile = z.object({
   mime_type: z.string().optional(),
   file_name: z.string().optional(),
   duration: z.number().int().nonnegative().optional(),
+  /**
+   * The small picture Telegram (or the sender's app) made of a document, video or animation (≤ 320 px, JPEG or WebP).
+   * Kit 0.12.11: a customer's image sent as a file too large for the screen copy is shown by it (telegram/content.ts).
+   */
+  thumbnail: TgPhotoSize.optional(),
 });
 export type TgFile = z.infer<typeof TgFile>;
 

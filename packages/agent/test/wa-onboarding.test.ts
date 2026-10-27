@@ -438,6 +438,11 @@ describe("privacy page", () => {
     for (const s of ["received through WhatsApp and Telegram", "as the provider of Telegram, it delivers the messages", "servers are outside Korea", "Raw webhook updates from Telegram are deleted after 30 days", "On Telegram, send /stop or ask our staff"]) {
       expect(html.slice(en), s).toContain(s);
     }
+    // kit 0.12.11 ②: a photo's smaller screen copy for staff on the CRM screen, deleted after 14 days - in what is received and in the retention
+    expect(koTg).toContain("고객이 보낸 사진은 담당자가 CRM 화면에서 눌러서 볼 수 있도록 작게 줄인 화면용 사본을 함께 만들고, 이 사본은 14일 뒤 지웁니다");
+    expect(enTg).toContain("For photos you send, a smaller screen copy is also made so that our staff can open it on the CRM screen; that copy is deleted after 14 days");
+    expect(html.slice(html.indexOf("보관 기간"), html.indexOf("정보 주체의 권리"))).toContain("<li>사진의 화면용 사본은 14일 뒤 지웁니다.</li>");
+    expect(html.slice(html.indexOf("How long we keep it"), html.indexOf("Your rights"))).toContain("<li>Screen copies of photos are deleted after 14 days.</li>");
   });
 
   it("the company Telegram account (kit 0.10.0): its contact list read to match buyers, only matched entries kept, only staff-approved messages sent - Korean and English", () => {

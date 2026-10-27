@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { CrmRepository, MessageRepository, type Db } from "../../src/storage/index.js";
 import { TelegramRepository, tgExternalId } from "../../src/storage/telegram.js";
+import { MessagePreviewRepository } from "../../src/storage/previews.js";
 
 export const SEED_PHONE = "+998000004567";
 export const SEED_EMAIL = "test.buyer@example.com";
@@ -137,4 +138,61 @@ export function putAaaDay(bucket: { putBytes(name: string, body: Buffer, content
     const body = date === AAA_DATE ? raw : gz ? gzipSync(Buffer.from(move(gunzipSync(raw).toString("utf8")), "utf8")) : Buffer.from(move(raw.toString("utf8")), "utf8");
     bucket.putBytes(`norm/${move(f)}`, body, gz ? "application/gzip" : "application/json");
   }
+}
+
+/** A real 4 × 3 JPEG (632 bytes) - what a screen copy holds, so a browser draws it. */
+export const SEED_JPEG_B64 =
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAADAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDHooorhPqD/9k=";
+
+export interface SeedTelegramMedia {
+  /** A customer's photo with a caption: stored, with a screen copy. */
+  photo: string;
+  /** A customer's photo without a caption, still being fetched (no copy yet). */
+  pending: string;
+  /** A customer's image sent as a file (its name carries their names): stored, with a screen copy. */
+  scan: string;
+  /** A customer's PDF over 20 MB (stays on Telegram). */
+  big: string;
+  /** The company account's photo (an echo): metadata only. */
+  echo: string;
+  /** The screen copies as the worker writes them (previews/<message_id>/<idx>.json): put them in the test's bucket. */
+  copies: Record<string, { v: 1; message_id: string; idx: number; mime: string; w: number; h: number; data: string }>;
+}
+
+/**
+ * Kit 0.12.11 ②: seedTelegram's customer's attachments as the Telegram worker records them (call seedTelegram first):
+ * crm_messages.media, the download queue (crm_tg_media - stored · pending · too_large · skipped) and the screen copies'
+ * rows (crm_message_previews); the copies themselves are returned for the test's bucket. Between seedTelegram's
+ * messages (02:41 - 02:46).
+ */
+export async function seedTelegramMedia(db: Db): Promise<SeedTelegramMedia> {
+  const messages = new MessageRepository(db);
+  const tg = new TelegramRepository(db);
+  const ext = (n: number) => tgExternalId(SEED_TG.owner_user_id, SEED_TG.user_id, n);
+  const add = async (n: number, o: { direction?: "in" | "echo"; at: string; type: string; text?: string | null; kind: string; mime: string; size: number; filename?: string; status: "stored" | "pending" | "too_large" | "skipped"; stored?: number }) => {
+    const id = (await messages.insertMessage({
+      channel: "telegram", external_id: ext(n), direction: o.direction ?? "in", source: "live", customer_id: SEED_TG.customer_id, type: o.type, sent_at: o.at, text: o.text ?? null, lang: o.text ? "en" : null,
+      media: [{ kind: o.kind, mime_type: o.mime, size: o.size, file_unique_id: `AgADseed${n}`, ...(o.filename ? { filename: o.filename } : {}), ...(o.status === "stored" ? { stored: true, sha256: "ab".repeat(32) } : {}) }] as never,
+      state: o.direction === "echo" ? "done" : "open", data: { business: true },
+    }))!;
+    await tg.addMedia([{ message_id: id, idx: 0, file_id: `test-file-id-seed${n}-not-real`, file_unique_id: `AgADseed${n}`, kind: o.kind, mime_type: o.mime, size: o.size }], undefined, { skip: o.status === "skipped" });
+    if (o.status !== "pending" && o.status !== "skipped") {
+      const row = (await db.query<{ id: string }>("SELECT id::text AS id FROM crm_tg_media WHERE message_id = $1", [id])).rows[0]!;
+      await db.query("UPDATE crm_tg_media SET status = $2, object_name = $3, stored_size = $4 WHERE id = $1::bigint", [row.id, o.status, o.status === "stored" ? `media/telegram/2026/10/AgADseed${n}.jpg` : null, o.stored ?? null]);
+    }
+    return id;
+  };
+  const photo = await add(41, { at: "2026-10-11T02:41:00Z", type: "image", text: "engine bay, as asked", kind: "image", mime: "image/jpeg", size: 245_000, status: "stored", stored: 1_288_490 });
+  const pending = await add(42, { at: "2026-10-11T02:42:00Z", type: "image", kind: "image", mime: "image/jpeg", size: 180_000, status: "pending" });
+  const scan = await add(43, { at: "2026-10-11T02:43:00Z", type: "document", kind: "document", mime: "image/png", size: 2_400_000, filename: `${SEED_TG.first_name} ${SEED_TG.last_name} passport.png`, status: "stored", stored: 2_400_000 });
+  const big = await add(44, { at: "2026-10-11T02:44:00Z", type: "document", text: "price list", kind: "document", mime: "application/pdf", size: 25_000_000, filename: "price_list.pdf", status: "too_large" });
+  const echo = await add(45, { direction: "echo", at: "2026-10-11T02:45:00Z", type: "image", kind: "image", mime: "image/jpeg", size: 90_000, status: "skipped" });
+  const previews = new MessagePreviewRepository(db);
+  const copies: SeedTelegramMedia["copies"] = {};
+  for (const id of [photo, scan]) {
+    const name = `previews/${id}/0.json`;
+    copies[name] = { v: 1, message_id: id, idx: 0, mime: "image/jpeg", w: 4, h: 3, data: SEED_JPEG_B64 };
+    await previews.record({ message_id: id, idx: 0, object_name: name, mime: "image/jpeg", w: 4, h: 3, bytes: Buffer.from(SEED_JPEG_B64, "base64").length, source: id === photo ? "photo" : "thumbnail" });
+  }
+  return { photo, pending, scan, big, echo, copies };
 }

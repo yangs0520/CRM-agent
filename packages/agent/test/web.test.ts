@@ -7,7 +7,7 @@
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { getEventListeners } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync } from "node:fs";
-import { createServer, request as httpRequest, type Server } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
@@ -21,9 +21,10 @@ import { screenRequest } from "../src/cloud/screen-request.js";
 import { createWebApi, StateMirror, WEB_API_PORT, WEB_ROUTES } from "../src/cloud/web-api.js";
 import { bearerToken, FirebaseTokenVerifier, jwksMaxAge, JwksCache, parseJwks, TokenError } from "../src/cloud/web-auth.js";
 import { main } from "../src/cli.js";
-import type { Db } from "../src/storage/index.js";
+import { MessageRepository, type Db } from "../src/storage/index.js";
 import { roleRefusal, webAccess, WebUserRepository, WEB_APPROVAL_REFUSED, WEB_NOT_REGISTERED, WEB_VIEWER_REFUSED } from "../src/storage/web-users.js";
-import { seedCloud } from "./helpers/cloud-seed.js";
+import { seedCloud, seedTelegram, seedTelegramMedia, SEED_JPEG_B64, SEED_TG } from "./helpers/cloud-seed.js";
+import { MessagePreviewRepository } from "../src/storage/previews.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -459,7 +460,7 @@ describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it
   });
 
   it("answers only POST /api/v1/<route> — no query, no encoded or nested path — and no-store everywhere", async () => {
-    expect(WEB_ROUTES).toEqual(["me", "state", "requests", "result", "test", "thumbs", "thumb-pack"]);
+    expect(WEB_ROUTES).toEqual(["me", "state", "requests", "result", "test", "thumbs", "thumb-pack", "media-preview"]);
     expect(WEB_API_PORT).toBe(8794);
     for (const p of ["/", "/api/v1/", "/api/v1/nope", "/api/v1/me?x=1", "/api/v1/me/", "/api/v1/%6de", "/api/v1/../v1/me", "/API/V1/me", "/api/v2/me", "/api/v1/me%2f"]) {
       const a = await call(base, p);
@@ -571,6 +572,48 @@ describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it
       ["thumb-pack", { job: JOB, vis: "NAI23456", k: 1 }, "VIS 오류"], ["thumb-pack", { job: JOB, vis: "NA123456", k: 49 }, "묶음 번호 오류"], ["thumb-pack", { job: JOB, vis: "NA123456", k: "1" }, "묶음 번호 오류"],
     ];
     for (const [route, body, message] of bad) expect([route, (await call(base, `/api/v1/${route}`, { body })).json?.error?.message]).toEqual([route, message]);
+  });
+
+  it("media-preview (kit 0.12.11 ②): approvers and staff read a customer image's screen copy as its text, viewers are refused; bad ids and indexes refused as Code.gs refuses them; none (14 days past) → null; the log has the route and status only", async () => {
+    const id = "M-0123456789abcdef";
+    const text = JSON.stringify({ v: 1, message_id: id, idx: 0, mime: "image/jpeg", w: 4, h: 3, data: "/9j/AAAA" });
+    store.objects.set(`previews/${id}/0.json`, { text, generation: "7", created: "2026-10-25T00:00:00Z" });
+    for (const who of [OWNER, STAFF]) expect([who, (await call(base, "/api/v1/media-preview", { token: asUser(who), body: { message_id: id, idx: 0 } })).json?.value]).toEqual([who, text]);
+    expect((await call(base, "/api/v1/media-preview", { body: { message_id: id, idx: 1 } })).json?.value).toBeNull();
+    const viewer = await call(base, "/api/v1/media-preview", { token: asUser(VIEWER), body: { message_id: id, idx: 0 } });
+    expect([viewer.status, viewer.json?.error?.message]).toEqual([403, "보기 전용 계정은 고객이 보낸 사진을 볼 수 없습니다"]);
+    expect(JSON.stringify(viewer.json)).not.toContain("/9j/");
+    // the same checks and words as Code.gs getMediaPreview (node:vm): nothing is read for a refused name
+    const reads: string[] = [];
+    const ctx: Record<string, unknown> = {
+      UrlFetchApp: { fetch: (url: string) => (reads.push(url), { getResponseCode: () => 404, getContentText: () => "" }) },
+      ScriptApp: { getOAuthToken: () => "t" },
+      Session: { getEffectiveUser: () => ({ getEmail: () => OWNER }) },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(CODE.replace("var BUCKET = 'g9-crm-data-PROJECT';", "var BUCKET = 'g9-crm-data-test';"), ctx);
+    const gs = (m: unknown, i: unknown): string => {
+      try {
+        (ctx.getMediaPreview as (a: unknown, b: unknown) => unknown)(m, i);
+        return "ok";
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    const cases: Array<[unknown, unknown, string]> = [
+      [id, 0, "ok"], [id, 9, "ok"], ["M-0123456789ABCDEF", 0, "메시지 번호 오류"], ["M-0123", 0, "메시지 번호 오류"], [`../${id}`, 0, "메시지 번호 오류"], [`${id}/0`, 0, "메시지 번호 오류"], [123, 0, "메시지 번호 오류"],
+      [id, 10, "첨부 번호 오류"], [id, -1, "첨부 번호 오류"], [id, 1.5, "첨부 번호 오류"], [id, "0", "첨부 번호 오류"], [id, null, "첨부 번호 오류"],
+    ];
+    for (const [m, i, want] of cases) {
+      const web = await call(base, "/api/v1/media-preview", { body: { message_id: m, idx: i } });
+      expect([m, i, gs(m, i)]).toEqual([m, i, want]);
+      expect([m, i, web.status === 200 ? "ok" : web.json?.error?.message]).toEqual([m, i, want]);
+    }
+    expect(reads.map((u) => decodeURIComponent(u.split("/o/")[1]!.split("?")[0]!))).toEqual([`previews/${id}/0.json`, `previews/${id}/9.json`]);
+    // logs: route, status, reason - never the message id or the image
+    expect(logs.join("\n")).toMatch(/route=media-preview status=403 reason=role/u);
+    expect(logs.join("\n")).toMatch(/route=media-preview status=400 reason=bad_request/u);
+    expect(logs.join("\n")).not.toMatch(/M-0123|\/9j\/|viewer@/u);
   });
 
   /** A web API of its own (the options under test), on 127.0.0.1. */
@@ -946,6 +989,97 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
       expect(await page.locator("#login").isHidden()).toBe(true);
       expect(problems.filter((p) => !/status of 502/.test(p))).toEqual([]);
       await page.close();
+    }
+  });
+  it("kit 0.12.11 ② a customer's image in the conversation: staff press [사진 보기] - read through the web API, 3 at a time, drawn as data: under the CSP, larger on a press; the viewer role gets the chip only", async () => {
+    await new WebUserRepository(db).add(VIEWER, "viewer", "2026-10-25T00:00:00Z");
+    await seedTelegram(db);
+    const media = await seedTelegramMedia(db);
+    // four more photos with a copy, so more are asked at once than the screen lets go
+    const previews = new MessagePreviewRepository(db);
+    const more: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const id = (await new MessageRepository(db).insertMessage({
+        channel: "telegram", external_id: `b:${SEED_TG.owner_user_id}:${SEED_TG.user_id}:${60 + i}`, direction: "in", source: "live", customer_id: SEED_TG.customer_id, type: "image",
+        sent_at: `2026-10-11T01:5${i}:00Z`, text: null, media: [{ kind: "image", mime_type: "image/jpeg", size: 1000 }] as never, state: "open",
+      }))!;
+      more.push(id);
+      media.copies[`previews/${id}/0.json`] = { v: 1, message_id: id, idx: 0, mime: "image/jpeg", w: 4, h: 3, data: SEED_JPEG_B64 };
+      await previews.record({ message_id: id, idx: 0, object_name: `previews/${id}/0.json`, mime: "image/jpeg", w: 4, h: 3, bytes: 632, source: "original" });
+    }
+    for (const [name, doc] of Object.entries(media.copies)) await store.putJson(name, doc);
+    await bridge.runOnce();
+    // the site holds each media-preview answer back a little and counts how many are open at once
+    let inFlight = 0;
+    let most = 0;
+    const asked: string[] = [];
+    const inner = site.listeners("request")[0] as (req: IncomingMessage, res: ServerResponse) => void;
+    site.removeAllListeners("request");
+    site.on("request", (req: IncomingMessage, res: ServerResponse) => {
+      if (req.url !== "/api/v1/media-preview") return inner(req, res);
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      asked.push("media-preview");
+      res.on("finish", () => (inFlight -= 1));
+      setTimeout(() => inner(req, res), 150);
+    });
+
+    const s = await open(STAFF, true);
+    try {
+      await s.page.waitForSelector("#rolePill");
+      await s.page.click('nav button[data-tab="chat"]');
+      await s.page.click(`button.contact[data-customer="${SEED_TG.customer_id}"]`);
+      const row = (id: string) => s.page.locator(`.msgrow[data-message="${id}"]`);
+      await row(media.photo).waitFor();
+      // the caption AND the attachment: a tile with [사진 보기]; other kinds a chip
+      expect(await row(media.photo).locator(".bubble").innerText()).toMatch(/^engine bay, as asked\s+사진 보기\s+사진 · 1\.2 MB · 저장됨$/u);
+      expect(await row(media.pending).locator(".att-chip").innerText()).toBe("사진 · 176 KB · 받는 중");
+      expect(await row(media.scan).locator('[data-act="media-preview"]').count()).toBe(1);
+      expect(await row(media.scan).locator(".att-meta").innerText()).toBe("문서 · [NAME] [NAME] passport.png · 2.3 MB · 저장됨");
+      expect(await row(media.big).locator(".att-chip").innerText()).toBe("문서 · price_list.pdf · 23.8 MB · 20MB 넘음(Telegram 에서 보기)");
+      expect(await row(media.echo).locator(".att-chip").innerText()).toBe("사진 · 88 KB · 기록만(회사 계정이 보낸 첨부)");
+      expect(await row(media.echo).locator('[data-act="media-preview"]').count()).toBe(0);
+      // nothing is read before a press
+      expect(asked).toEqual([]);
+      expect(await s.page.locator("main img").count()).toBe(0);
+      // six pressed at once: at most three answers open at a time, all drawn
+      for (const id of [media.photo, media.scan, ...more]) await row(id).locator('[data-act="media-preview"]').click();
+      await s.page.waitForFunction((n: number) => document.querySelectorAll(".att-pic img").length === n, 6, { timeout: 15_000 });
+      expect(asked.length).toBe(6);
+      expect(most).toBe(3);
+      const img = row(media.photo).locator(".att-pic img");
+      expect(await img.getAttribute("src")).toBe(`data:image/jpeg;base64,${SEED_JPEG_B64}`);
+      expect(await img.evaluate((e: HTMLImageElement) => e.complete && e.naturalWidth)).toBe(4);
+      // larger in a dialog on a press
+      await row(media.photo).locator('[data-act="media-open"]').click();
+      await s.page.waitForSelector('#dlg[open] img.att-big');
+      expect(await s.page.locator("#dlg").innerText()).toContain("화면 사본(14일 보관)");
+      expect(await s.page.locator("#dlg img.att-big").evaluate((e: HTMLImageElement) => e.naturalWidth)).toBe(4);
+      await s.page.locator('#dlg .dlg-foot button').click();
+      // a refresh draws the thread again: the pictures stay
+      await s.page.click("#refresh");
+      await s.page.waitForTimeout(300);
+      expect(await s.page.locator(".att-pic img").count()).toBe(6);
+      // no CSP report, no error
+      expect(s.problems).toEqual([]);
+    } finally {
+      await s.page.close();
+    }
+
+    const v = await open(VIEWER, true);
+    try {
+      await v.page.waitForSelector("#rolePill");
+      expect(await v.page.locator("#rolePill").innerText()).toBe("보기 전용");
+      await v.page.click('nav button[data-tab="chat"]');
+      await v.page.click(`button.contact[data-customer="${SEED_TG.customer_id}"]`);
+      const row = v.page.locator(`.msgrow[data-message="${media.photo}"]`);
+      await row.waitFor();
+      expect(await v.page.locator('[data-act="media-preview"]').count()).toBe(0);
+      expect(await row.locator(".att-chip").innerText()).toBe("사진 · 1.2 MB · 저장됨");
+      expect(await row.locator(".bubble").innerText()).toContain("engine bay, as asked");
+      expect(v.problems).toEqual([]);
+    } finally {
+      await v.page.close();
     }
   });
 });

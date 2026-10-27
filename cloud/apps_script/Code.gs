@@ -27,6 +27,9 @@
  *                          (MQ /studio). 출품 키 · 차량번호 · VIN 전체 없음 — 낙찰가는 소유자 화면에만(고객에게 보내지 않음)
  *   state/thumbs/<job>.json 썸네일 작업 하나(getThumbs, 키트 0.12.4): 차량마다 출품(회차) · 사진 상태 · 묶음 준비 — VM 이 24시간 뒤 지움
  *   thumbs/<job>/<VIS>/<k>.json 썸네일 묶음 하나(getThumbPack): 12장까지의 중간 화질 JPEG(base64) — 화면에서 보기만(내려받기 · 공유 없음)
+ *   previews/<메시지>/<n>.json 고객이 보낸 사진의 화면 사본 하나(getMediaPreview, 키트 0.12.11 ②): {v, message_id, idx, mime, w, h, data(base64)}
+ *                          — 600 KB 이하 JPEG · PNG · WebP, 고객 메시지만(회사 계정이 보낸 첨부는 정보만). [사진 보기]를 눌렀을 때만 읽고
+ *                          data: 주소로만 그림(내려받기 · 공유 없음). 14일 뒤 지움(버킷 보관 규칙 + VM). 원본(media/telegram/)은 읽지 않음
  *   state/tests/<id>.json  문의 시험 결과 하나(getTest) — VM 이 마지막 20건만 남김
  * 화면의 [검색]·[승인]·[반려]·[처리 상태]·[분류 저장]·[새 거래]·[단계]·[거래 수정]·[메모]·[승인 요청] → submitRequest 가 requests/<id>.json 에 요청만 올림
  *   (0.10.0: [바이어 연결]·[연결 해제]·Telegram 연락처 [연결]·[아님]·바이어 [승인 요청]·ERP [지금 불러오기]·[ERP 계약 연결])
@@ -62,6 +65,10 @@ var TESTS_PREFIX = 'state/tests/';
 var THUMBS_STATE_PREFIX = 'state/thumbs/';
 var THUMBS_PREFIX = 'thumbs/';
 var THUMB_JOB_RE = /^[0-9a-f]{32}$/;   // 썸네일 작업 번호(crm_thumb_jobs.job_id)
+/** 고객 사진 화면 사본(키트 0.12.11 ②): previews/<메시지 id>/<첨부 번호>.json — 이름은 검사한 값으로만 만듦 (VM messages/previews.ts 와 같게) */
+var PREVIEWS_PREFIX = 'previews/';
+var PREVIEW_MESSAGE_ID_RE = /^M-[0-9a-f]{16}$/;   // 메시지 로그 번호(crm_messages.message_id)
+var MAX_PREVIEW_IDX = 9;                          // 첨부 번호 0 ~ 9
 /** 화면 요청 종류(계약 schema_version 1 — VM packages/agent/src/cloud/bridge.ts 와 같게) */
 var REQUEST_KINDS = ['DISPATCH_APPROVE', 'DISPATCH_REJECT', 'MESSAGE_RELABEL', 'MESSAGE_STATE', 'MESSAGE_STAGE', 'INQUIRY_TEST',
   'DEAL_CREATE', 'DEAL_STAGE', 'DEAL_EDIT', 'CUSTOMER_NOTE', 'MESSAGE_DRAFT',
@@ -800,6 +807,20 @@ function getThumbPack(job, vis, k) {
   if (!VIS_RE.test(vis)) throw new Error('VIS 오류');
   if (typeof k !== 'number' || Math.floor(k) !== k || k < 1 || k > MAX_THUMB_PACK) throw new Error('묶음 번호 오류');
   return gcsText_(THUMBS_PREFIX + job + '/' + vis + '/' + k + '.json');
+}
+
+/**
+ * 고객 사진 보기(키트 0.12.11 ② — 눌러서 보기 · 14일): previews/<메시지 id>/<첨부 번호>.json 의 글 그대로(읽기만 — 화면이 검사해
+ * data: 주소로만 그림), 없으면(14일 지나 지웠거나 아직 못 만듦) null. 이름은 검사한 값으로만 만듦(M- 과 16진수 16자리 · 0 ~ 9)
+ * @param {string} messageId  messages.json 의 message_id
+ * @param {number} idx  그 메시지의 첨부 번호(media[].idx)
+ */
+function getMediaPreview(messageId, idx) {
+  bucketCheck_();
+  messageId = typeof messageId === 'string' ? messageId : '';
+  if (!PREVIEW_MESSAGE_ID_RE.test(messageId)) throw new Error('메시지 번호 오류');
+  if (typeof idx !== 'number' || Math.floor(idx) !== idx || idx < 0 || idx > MAX_PREVIEW_IDX) throw new Error('첨부 번호 오류');
+  return gcsText_(PREVIEWS_PREFIX + messageId + '/' + idx + '.json');
 }
 
 /* ── ?diag — 진단 화면(읽기만) ───────────────────────────── */

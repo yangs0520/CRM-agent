@@ -231,8 +231,9 @@ if ! gcloud storage buckets describe "gs://$BUCKET" "${G[@]}" >/dev/null 2>&1; t
     --soft-delete-duration=0
 fi
 # 보관 기간(매번 다시 맞춤): 화면 요청·결과(requests/) 30일 — 상태 파일(state/)은 VM 이 계속 덮어씀.
+# 키트 0.12.11: 고객 사진의 화면 사본(previews/ — [사진 보기]) 14일(VM 도 1시간마다 지움). 원본(media/telegram/)은 그대로.
 # 소프트 삭제(기본 7일 복구 사본) 끔: 덮어쓴 상태 파일 · 지운 요청이 고객 이름 · 본문을 담은 채 남지 않게.
-echo '{"rule":[{"action":{"type":"Delete"},"condition":{"age":30,"matchesPrefix":["requests/"]}}]}' > "$TMPD/lifecycle.json"
+echo '{"rule":[{"action":{"type":"Delete"},"condition":{"age":30,"matchesPrefix":["requests/"]}},{"action":{"type":"Delete"},"condition":{"age":14,"matchesPrefix":["previews/"]}}]}' > "$TMPD/lifecycle.json"
 gcloud storage buckets update "gs://$BUCKET" --lifecycle-file="$TMPD/lifecycle.json" --soft-delete-duration=0 "${G[@]}" >/dev/null
 # 버킷 권한(매번 이 목록으로 되돌림). 기본 정책의 projectEditor · projectViewer 편의 권한을 뺀다 — 그대로 두면
 # 프로젝트 편집자(기본 Compute 서비스 계정을 쓰는 수집기 VM 포함)가 상태 파일을 읽고 요청 파일을 쓸 수 있다.

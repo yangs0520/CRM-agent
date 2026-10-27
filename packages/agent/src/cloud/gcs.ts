@@ -114,6 +114,9 @@ export interface ReadOnlyStore {
 /** The slice the Telegram worker uses to store attachments (telegram/inbound.ts; tests may substitute it). */
 export interface BlobStore {
   putBytes(name: string, bytes: Uint8Array, contentType: string, opts?: { ifGenerationMatch?: number | string }): Promise<{ generation: string } | null>;
+  /** Kit 0.12.11 (screen copies, optional): a copy in the way or past its days is deleted; earlier images are read back. */
+  delete?(name: string): Promise<boolean>;
+  getBytes?(name: string): Promise<Uint8Array | null>;
 }
 
 /** The slice of the client the bridge uses (tests may substitute it). */

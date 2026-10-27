@@ -720,7 +720,7 @@ async function tgWorkerCommand(values: { pglite?: string; once?: boolean; interv
     const inbound = new TelegramInbound(db, { parser, api, store, media: wcfg.media });
     if (values.once) {
       const report = await inbound.runOnce();
-      const kept = await tgHousekeeping(inbound.tg, { retentionDays: wcfg.retentionDays, heldDays: wcfg.heldDays });
+      const kept = await tgHousekeeping(inbound.tg, { retentionDays: wcfg.retentionDays, heldDays: wcfg.heldDays, store });
       if (wcfg.statusFile && remote) {
         await remote.refresh();
         writeTgStatusFile(wcfg.statusFile, await buildTgStatus(inbound.tg, remote, new Date()));

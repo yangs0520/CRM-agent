@@ -142,6 +142,7 @@ import { MARK_REF_RE, MARK_SET_MAX, STUDIO_REQUEST_ID_RE } from "../studio/contr
 import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
 import { MarkInputError, markRequestId, MARKS_OFF_TEXT } from "../studio/marks.js";
 import { buildMarks, type CloudMarks } from "./marks.js";
+import { messageMediaOf, type CloudMessageMedia } from "./message-media.js";
 import { CUSTOMER_PAGES_OFF_TEXT } from "../studio/settings.js";
 import { buildTemplates, buildWebPages, type CloudTemplates, type CloudWebPages } from "./templates.js";
 import { buildPhotoInfo, buildPhotoPicks, type CloudPhotoInfo, type CloudPhotoPicks, type CloudThumbsSwitch } from "./photo-info.js";
@@ -407,6 +408,11 @@ export interface CloudMessage {
   inquiry_no: string | null;
   /** The deal stage of the message (kit 0.12.6, CloudMessageStage); null until Claude or staff read it. */
   stage: CloudMessageStage | null;
+  /**
+   * Kit 0.12.11 ②: its attachments (cloud/message-media.ts) - kind, type, size, the file name redacted, where the file
+   * is and whether a screen copy can be shown ([사진 보기]); null without attachments. No file id, hash or object name.
+   */
+  media: CloudMessageMedia[] | null;
 }
 
 /**
@@ -683,6 +689,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const stageRepo = new MessageStageRepository(db);
   const stageOf = await stageRepo.rows(rows.map((m) => m.message_id));
   const inquiryNo = await inquiryNos(db, rows.map((m) => m.inquiry_id ?? ""));
+  const mediaOf = await messageMediaOf(db, rows, (m) => (m.customer_id ? extra.get(m.customer_id)?.names : undefined) ?? customerNames(m.customer_name));
   const cloudMessages: CloudMessage[] = rows.map((m) => {
     const x = m.customer_id ? extra.get(m.customer_id) : undefined;
     const st = stageOf.get(m.message_id);
@@ -708,6 +715,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
       inquiry_id: m.inquiry_id ?? null,
       inquiry_no: m.inquiry_id ? inquiryNo.get(m.inquiry_id) ?? null : null,
       stage: st && no !== null ? { no, by: st.manual_stage !== null ? "staff" : "claude", claude_no: st.claude_stage, conf: st.claude_confidence, why: st.claude_evidence } : null,
+      media: mediaOf.get(m.message_id) ?? null,
     };
   });
 

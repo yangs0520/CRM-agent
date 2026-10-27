@@ -53,7 +53,7 @@ import { InquiryExporter, MAX_INQUIRY_TEXT, type CloudHit, type CloudInquiries, 
 import { LABEL_DISPLAY, MESSAGE_LABELS } from "../src/messages/taxonomy.js";
 import { CrmRepository, DEAL_DOCS, DEAL_EDIT_FIELDS, DEAL_ID_RE, DEAL_NEEDS_INQUIRY, DEAL_STAGE_GROUP_NAMES, DEAL_STAGE_GROUPS, DEAL_STAGES, DEAL_STATUS_NAMES, DEAL_STATUSES, DealRepository, DOC_STATES, INQUIRY_NO_RE, MessageRepository, PI_FIELDS, PI_FROM_ERP, PROPOSAL_KINDS, type Db } from "../src/storage/index.js";
 import { TARGET_NONE } from "../src/v6/inquiry-target.js";
-import { AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, seedTelegramSenders, SEED_EMAIL, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
+import { AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, seedTelegramMedia, seedTelegramSenders, SEED_EMAIL, SEED_JPEG_B64, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
 import { startGcsMock } from "./helpers/gcs-mock.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
@@ -164,6 +164,8 @@ interface Gs {
   /** kit 0.12.4: state/thumbs/<job>.json, and one pack's text */
   getThumbs(job: unknown): Record<string, unknown> | null;
   getThumbPack(job: unknown, vis: unknown, k: unknown): string | null;
+  /** kit 0.12.11: one screen copy's text (previews/<message_id>/<idx>.json) */
+  getMediaPreview(messageId: unknown, idx: unknown): string | null;
   [k: string]: unknown;
 }
 function loadCode(gcs: MockGcs, opts: { email?: string } = {}): Gs {
@@ -360,7 +362,7 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
   const cust = (id: string, name: string, last4: string, country: string, lang: string) => ({ customer_id: id, name, phone_last4: last4, tg_last4: null, country, lang, channel: "whatsapp" });
   // kit 0.12.6: no inquiry, no stage read yet - unless a message says otherwise
-  const flags = { edited: false, deleted: false, sender: null, origin: null, dispatch_id: null, inquiry_id: null, stage: null };
+  const flags = { edited: false, deleted: false, sender: null, origin: null, dispatch_id: null, inquiry_id: null, stage: null, media: null };
   const messages = [
     { message_id: "msg-001", at: at(5), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-1", XSS_NAME, "0101", "KZ", "ru"), kind: "text", text_redacted: XSS_TEXT, labels: [{ label: "inquiry.price", source: "rules", confidence: 0.9 }], state: "open", ...flags, inquiry_id: "inq-0001", stage: { no: 1, by: "claude", claude_no: 1, conf: 0.82, why: [XSS_NAME] } },
     { message_id: "msg-002", at: at(15), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-2", "Test Buyer", "0202", "GE", "en"), kind: "text", text_redacted: "please send engine photos, my number is [전화번호]", labels: [{ label: "file.photo", source: "rules", confidence: 0.8 }], state: "doing", ...flags },
@@ -594,7 +596,7 @@ function telegramState(now = FIXTURE_NOW): CloudState {
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
   const tg = { customer_id: "cus-4", name: TG_NAME, phone_last4: null, tg_last4: "1234", country: null, lang: "ru", channel: "telegram" };
   const msg = (id: string, minAgo: number, direction: string, text: string, over: Partial<CloudMessage> = {}): CloudMessage => ({
-    message_id: id, at: at(minAgo), direction, source: "live", channel: "telegram", customer: tg, kind: "text", text_redacted: text, labels: [], state: direction === "in" ? "open" : "done", edited: false, deleted: false, sender: null, origin: null, ...over,
+    message_id: id, at: at(minAgo), direction, source: "live", channel: "telegram", customer: tg, kind: "text", text_redacted: text, labels: [], state: direction === "in" ? "open" : "done", edited: false, deleted: false, sender: null, origin: null, media: null, ...over,
   });
   const messages = [
     msg("msg-104", 4, "echo", "We will check, [NAME].", { sender: "staff" }),
@@ -622,6 +624,42 @@ function telegramState(now = FIXTURE_NOW): CloudState {
       dispatches: [{ dispatch_id: "dsp-0003", customer_id: "cus-4", kind: "draft", status: "pending_approval", created_at: at(1), decided_at: null, decided_by: null, body: "We have the Camry.", lots: 0, ...UNSENT, ...DISPATCH_011 }, ...st.customers.dispatches],
     },
   };
+}
+/* ── kit 0.12.11 ②: the Telegram customer's attachments as messages.json carries them (cloud/message-media.ts) - a photo with
+   a caption and a screen copy (the newest message), one still being fetched, an image sent as a file (its name masked)
+   with a copy, a PDF over 20 MB with a caption, the company account's photo (metadata only), and two whose copy cannot
+   be drawn: not the VM's shape (a PNG said to be a JPEG) and gone (14 days past). Message ids are the VM's (M- + 16 hex):
+   the screen reads a copy only by such an id ── */
+const MEDIA_IDS = { photo: "M-00000000000000a1", pending: "M-00000000000000a2", scan: "M-00000000000000a3", big: "M-00000000000000a4", echo: "M-00000000000000a5", bad: "M-00000000000000a6", gone: "M-00000000000000a7" };
+/** A real 4 × 3 JPEG (the VM's helpers/cloud-seed.ts SEED_JPEG_B64): a browser draws it. */
+const PHOTO_B64 = SEED_JPEG_B64;
+const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+function mediaState(now = FIXTURE_NOW): CloudState {
+  const st = telegramState(now);
+  const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const tg = st.messages.messages.find((m) => m.message_id === "msg-104")!.customer;
+  const item = (o: Partial<NonNullable<CloudMessage["media"]>[number]>) => ({ idx: 0, kind: "image", mime_type: "image/jpeg", size: 1_288_490, filename_redacted: null, state: "stored" as const, preview: false, ...o });
+  const msg = (id: string, minAgo: number, direction: string, kind: string, text: string | null, media: NonNullable<CloudMessage["media"]>, over: Partial<CloudMessage> = {}): CloudMessage => ({
+    message_id: id, at: at(minAgo), direction, source: "live", channel: "telegram", customer: tg, kind, text_redacted: text, labels: [], state: direction === "in" ? "open" : "done",
+    edited: false, deleted: false, sender: direction === "echo" ? "staff" : null, origin: null, dispatch_id: null, inquiry_id: null, inquiry_no: null, stage: null, media, ...over,
+  });
+  const extra = [
+    msg(MEDIA_IDS.photo, 3, "in", "image", "engine bay, as asked", [item({ preview: true })], { labels: [{ label: "file.photo", source: "rules", confidence: 0.8 }] }),
+    msg(MEDIA_IDS.pending, 7, "in", "image", null, [item({ size: 180_000, state: "pending" })]),
+    msg(MEDIA_IDS.scan, 9, "in", "document", null, [item({ kind: "document", mime_type: "image/png", size: 2_400_000, filename_redacted: "[NAME] [NAME] passport.png", preview: true })]),
+    msg(MEDIA_IDS.big, 10, "in", "document", "price list", [item({ kind: "document", mime_type: "application/pdf", size: 25_000_000, filename_redacted: "price_list.pdf", state: "too_large" })]),
+    msg(MEDIA_IDS.echo, 11, "echo", "image", null, [item({ size: 90_000, state: "skipped" })]),
+    msg(MEDIA_IDS.bad, 12, "in", "image", null, [item({ size: 1000, preview: true })]),
+    msg(MEDIA_IDS.gone, 13, "in", "image", null, [item({ size: 1000, preview: true })]),
+  ];
+  return { ...st, messages: { ...st.messages, messages: [...extra, ...st.messages.messages] } };
+}
+/** The screen copies mediaState's messages name, as the VM writes them - a PNG said to be a JPEG for `bad`, none for `gone`. */
+function putMediaCopies(gcs: MockGcs): void {
+  const doc = (id: string, mime: string, data: string, w: number, h: number) => ({ v: 1, message_id: id, idx: 0, mime, w, h, data });
+  gcs.put(`previews/${MEDIA_IDS.photo}/0.json`, doc(MEDIA_IDS.photo, "image/jpeg", PHOTO_B64, 4, 3));
+  gcs.put(`previews/${MEDIA_IDS.scan}/0.json`, doc(MEDIA_IDS.scan, "image/png", PNG_1PX, 1, 1));
+  gcs.put(`previews/${MEDIA_IDS.bad}/0.json`, doc(MEDIA_IDS.bad, "image/jpeg", PNG_1PX, 1, 1));
 }
 /* ── the same Telegram customer with messages.json's sender (TGAPI-5 · SCR-2): the company account's automatic message
    (away · greeting · scheduled), the bot's, and the customer's own account answering by itself (an inquiry-looking
@@ -1796,6 +1834,33 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(gcs.log.length).toBe(before);
   });
 
+  it("kit 0.12.11 ② getMediaPreview: one screen copy's text (previews/<message_id>/<idx>.json), read (GET) by a name built from checked values only; none (14 days past) → null; anything else refused before the bucket is asked", () => {
+    const id = "M-0123456789abcdef";
+    expect(gs.getMediaPreview(id, 0)).toBeNull();
+    const doc = { v: 1, message_id: id, idx: 0, mime: "image/jpeg", w: 4, h: 3, data: PHOTO_B64 };
+    gcs.put(`previews/${id}/0.json`, doc);
+    // the copy as its text: the screen checks it and builds the image itself
+    const text = gs.getMediaPreview(id, 0);
+    expect(typeof text).toBe("string");
+    expect(JSON.parse(text!)).toEqual(doc);
+    const reads = gcs.log.filter((l) => l.path.includes("previews"));
+    expect(reads.map((l) => [l.method, l.path.split("?")[0]])).toEqual([
+      ["GET", `/storage/v1/b/${BUCKET}/o/previews%2F${id}%2F0.json`],
+      ["GET", `/storage/v1/b/${BUCKET}/o/previews%2F${id}%2F0.json`],
+    ]);
+    expect(reads.every((l) => l.path.includes("alt=media"))).toBe(true);
+    const before = gcs.log.length;
+    const bad: Array<[unknown[], RegExp]> = [
+      [["M-0123456789ABCDEF", 0], /^메시지 번호 오류$/], [["M-0123", 0], /^메시지 번호 오류$/], [[`../${id}`, 0], /^메시지 번호 오류$/], [[`${id}/0`, 0], /^메시지 번호 오류$/],
+      [["msg-001", 0], /^메시지 번호 오류$/], [[null, 0], /^메시지 번호 오류$/], [[id, 10], /^첨부 번호 오류$/], [[id, -1], /^첨부 번호 오류$/], [[id, 0.5], /^첨부 번호 오류$/],
+      [[id, "0"], /^첨부 번호 오류$/], [[id, "0.json"], /^첨부 번호 오류$/], [[id, null], /^첨부 번호 오류$/],
+    ];
+    for (const [args, re] of bad) expect(() => gs.getMediaPreview(...(args as [unknown, unknown])), JSON.stringify(args)).toThrow(re);
+    expect(gcs.log.length).toBe(before);
+    // the header names the prefix (what the screen may read)
+    expect(CODE).toContain(" *   previews/<메시지>/<n>.json 고객이 보낸 사진의 화면 사본 하나(getMediaPreview, 키트 0.12.11 ②)");
+  });
+
   it("kit 0.12.4: Code.gs is in step with the VM bridge - the kinds in the same order, the state files (photo_picks.json); the screen's fixed texts are studio/settings.ts's; STUDIO_THUMBS · STUDIO_PICKS · picks_request pass the bridge's checks", () => {
     // the VM side (build spec Part A · Part C) adds STUDIO_THUMBS · STUDIO_PICKS, photo_picks.json and the texts in the same kit;
     // kit 0.12.5 appends MARK_SET · MARK_CLEAR · MARK_LIST and marks.json on both sides
@@ -2008,7 +2073,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     page.on("pageerror", (e: Error) => problems.push(e.message));
     await page.exposeFunction("__gs", (name: string, argsJson: string) => {
       const fn = gs[name];
-      if (typeof fn !== "function" || !/^(getState|submitRequest|requestResult|getTest|getThumbs|getThumbPack)$/.test(name)) return JSON.stringify({ error: `no function ${name}` });
+      if (typeof fn !== "function" || !/^(getState|submitRequest|requestResult|getTest|getThumbs|getThumbPack|getMediaPreview)$/.test(name)) return JSON.stringify({ error: `no function ${name}` });
       try {
         return JSON.stringify({ value: (fn as (...a: unknown[]) => unknown)(...(JSON.parse(argsJson) as unknown[])) ?? null });
       } catch (e) {
@@ -3177,6 +3242,91 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
   });
 
   /* ── kit 0.10.0: 바이어 (ERP buyers, buyers.json) in the 대화 tab ── */
+  it("kit 0.12.11 ② attachments (owner '고객이 송부한 사진 … CRM 대화창 확인 불가'): the caption AND the attachment - a customer's image a tile whose [사진 보기] reads its copy (getMediaPreview) and draws it, larger on a press; other kinds a chip (kind · name · size · state); a copy that is not the VM's or is gone says so; the list's last line and 고객 로그 name the kind before a caption", async () => {
+    seed(gcs, mediaState());
+    putMediaCopies(gcs);
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      // the list's last line: the kind before the caption (never the caption alone)
+      expect(await page.locator('button.contact[data-customer="cus-4"] .last').textContent()).toBe("사진 · engine bay, as asked");
+      await page.click('button.contact[data-customer="cus-4"]');
+      const row = (id: string) => page.locator(`.msgrow[data-message="${id}"]`);
+      await row(MEDIA_IDS.photo).waitFor();
+      expect(await row(MEDIA_IDS.photo).locator(".bubble").innerText()).toMatch(/^engine bay, as asked\s+사진 보기\s+사진 · 1\.2 MB · 저장됨$/u);
+      expect(await row(MEDIA_IDS.pending).locator(".bubble").innerText()).toBe("사진 · 176 KB · 받는 중");
+      expect(await row(MEDIA_IDS.scan).locator(".att-meta").innerText()).toBe("문서 · [NAME] [NAME] passport.png · 2.3 MB · 저장됨");
+      expect(await row(MEDIA_IDS.big).locator(".bubble").innerText()).toMatch(/^price list\s+문서 · price_list\.pdf · 23\.8 MB · 20MB 넘음\(Telegram 에서 보기\)$/u);
+      expect(await row(MEDIA_IDS.echo).locator(".att-chip").innerText()).toBe("사진 · 88 KB · 기록만(회사 계정이 보낸 첨부)");
+      expect(await row(MEDIA_IDS.big).locator(".att-chip").getAttribute("data-att-state")).toBe("too_large");
+      // nothing is read before a press; then only that copy
+      const reads = () => gcs.log.filter((l) => l.path.includes("previews")).map((l) => decodeURIComponent(l.path.split("/o/")[1]!.split("?")[0]!));
+      expect(reads()).toEqual([]);
+      await row(MEDIA_IDS.photo).locator('[data-act="media-preview"]').click();
+      const img = row(MEDIA_IDS.photo).locator(".att-pic img");
+      await img.waitFor();
+      expect(reads()).toEqual([`previews/${MEDIA_IDS.photo}/0.json`]);
+      expect(await img.getAttribute("src")).toBe(`data:image/jpeg;base64,${PHOTO_B64}`);
+      await page.waitForFunction((id: string) => (document.querySelector(`.msgrow[data-message="${id}"] .att-pic img`) as HTMLImageElement | null)?.naturalWidth === 4, MEDIA_IDS.photo);
+      // a PNG copy draws as PNG
+      await row(MEDIA_IDS.scan).locator('[data-act="media-preview"]').click();
+      await row(MEDIA_IDS.scan).locator(".att-pic img").waitFor();
+      expect(await row(MEDIA_IDS.scan).locator(".att-pic img").getAttribute("src")).toBe(`data:image/png;base64,${PNG_1PX}`);
+      // a copy whose bytes are not its type, and one that is gone: said, never drawn - [다시 보기] reads again
+      await row(MEDIA_IDS.bad).locator('[data-act="media-preview"]').click();
+      await page.waitForFunction((id: string) => /형식이 아닙니다/.test(document.querySelector(`.msgrow[data-message="${id}"] .att-meta`)?.textContent ?? ""), MEDIA_IDS.bad);
+      expect(await row(MEDIA_IDS.bad).locator("img").count()).toBe(0);
+      expect(await row(MEDIA_IDS.bad).locator(".att-meta").innerText()).toBe("사진을 읽지 못했습니다 — VM 사본의 형식이 아닙니다");
+      await row(MEDIA_IDS.gone).locator('[data-act="media-preview"]').click();
+      await page.waitForFunction((id: string) => /14일이 지났거나/.test(document.querySelector(`.msgrow[data-message="${id}"] .att-meta`)?.textContent ?? ""), MEDIA_IDS.gone);
+      expect(await row(MEDIA_IDS.gone).locator('[data-act="media-preview"]').innerText()).toBe("다시 보기");
+      expect(await row(MEDIA_IDS.gone).locator(".att-meta").innerText()).toBe("사진 사본이 없습니다 — 14일이 지났거나 아직 만들지 못했습니다 (원본은 Telegram 에서)");
+      // larger in a dialog on a press
+      await row(MEDIA_IDS.photo).locator('[data-act="media-open"]').click();
+      await page.waitForSelector("#dlg[open] img.att-big");
+      expect(await page.locator("#dlgTitle").textContent()).toBe("고객이 보낸 사진");
+      expect(await page.locator("#dlg .dlg-body p").textContent()).toBe("화면 사본(14일 보관) — 내려받거나 다른 곳에 올리지 마세요. 원본은 Telegram 에서 · 4×3");
+      expect(await page.locator("#dlg img.att-big").getAttribute("src")).toBe(`data:image/jpeg;base64,${PHOTO_B64}`);
+      await page.locator("#dlg .dlg-foot button").click();
+      // a refresh draws the thread again: the pictures read stay; nothing read again
+      const n = reads().length;
+      await refreshed(page);
+      expect(await row(MEDIA_IDS.photo).locator(".att-pic img").count()).toBe(1);
+      expect(reads().length).toBe(n);
+      // 고객 로그: the kind before the caption too
+      await page.click('nav button[data-tab="logs"]');
+      await page.click('#logList button.contact[data-customer="cus-4"]');
+      await page.click('button[data-log-filter="msg"]');
+      const texts = await page.locator(".log-detail li.tl-item .tl-text").allTextContents();
+      expect(texts).toContain("사진 · engine bay, as asked");
+      expect(texts).toContain("문서 · price list");
+      expect(texts).toContain("(사진)");
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.11 ② attachments on a 390 px phone: the tile and chips wrap inside the bubble, the picture fits - no sideways scroll", async () => {
+    seed(gcs, mediaState());
+    putMediaCopies(gcs);
+    const { page, problems } = await open(390);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      const row = page.locator(`.msgrow[data-message="${MEDIA_IDS.scan}"]`);
+      await row.locator('[data-act="media-preview"]').click();
+      await row.locator(".att-pic img").waitFor();
+      expect(await noHorizontalScroll(page)).toBe(true);
+      const box = await row.locator(".att-pic").boundingBox();
+      expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
   it("바이어 (kit 0.10.0): the [대화 | 바이어] switch lists every ERP buyer - code · country · name, the chips, the six sorts kept in this browser, search; markup as text", async () => {
     seed(gcs, buyerState());
     const { page, problems } = await open(1440);
@@ -7532,6 +7682,23 @@ describe("the bridge's real export", () => {
     db = await openTestDb();
   });
   afterAll(async () => db?.close());
+
+  it("kit 0.12.11 ②: messages.json media as the bridge writes it has the fixture's fields (mediaState) - per message and per attachment", async () => {
+    await resetTestDb(db);
+    await seedCloud(db);
+    await seedTelegram(db);
+    const seeded = await seedTelegramMedia(db);
+    const real = await buildCloudState(db, { now: () => BRIDGE_NOW });
+    const keys = (xs: readonly object[]) => [...new Set(xs.flatMap((x) => Object.keys(x)))].sort();
+    const realItems = real.messages.messages.flatMap((m) => m.media ?? []);
+    const fakeItems = mediaState().messages.messages.flatMap((m) => m.media ?? []);
+    expect(realItems.length).toBe(5);
+    expect(keys(fakeItems)).toEqual(keys(realItems));
+    expect(keys(mediaState().messages.messages)).toEqual(keys(real.messages.messages));
+    // the states and kinds the fixture uses are ones the bridge writes
+    expect([...new Set(realItems.map((x) => x.state))].sort()).toEqual([...new Set(fakeItems.map((x) => x.state))].sort());
+    expect(real.messages.messages.find((m) => m.message_id === seeded.photo)!.media).toEqual([fakeItems[0]]);
+  });
 
   it("has the same fields as the hand-written fixture the screen tests use", async () => {
     await resetTestDb(db);
