@@ -119,7 +119,7 @@ import { erpDriveCommand, type ErpDriveCommand } from "./erp/drive-cli.js";
 import { ApproveClient } from "./studio/approve.js";
 import { REASONS, draftRefText, photoPrefixInput, splitStockIds } from "./studio/contract.js";
 import { DraftInputError, WebDraftFlow } from "./studio/flow.js";
-import { crmMarkLedgerFromEnv, type NatsTlsLedgerFabric } from "./studio/nats-fabric.js";
+import { crmMarkLedgerFromEnv, crmSegmentLedgerFromEnv, type NatsTlsLedgerFabric } from "./studio/nats-fabric.js";
 import { pageRemovalFromEnv } from "./studio/remove-page.js";
 import { eventHandler, marksPass, runStudioLoop, studioClientFromEnv, studioLine, writeStudioStatus } from "./studio/service.js";
 import { approveConfigFromEnv, STUDIO_OFF_TEXT, studioCustomerPagesFromEnv, studioSendingEnabled } from "./studio/settings.js";
@@ -1191,6 +1191,7 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
   const { db } = await openDb(values.pglite, env);
   let client: StudioMqClient | null = null;
   let ledgerFabric: NatsTlsLedgerFabric | null = null;
+  let segmentFabric: NatsTlsLedgerFabric | null = null;
   try {
     await migrate(db);
     let flow: WebDraftFlow | null = null;
@@ -1216,6 +1217,10 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
     }
     const ledger = sending ? await crmMarkLedgerFromEnv(db, env) : { adapter: null, fabric: null, note: null };
     ledgerFabric = ledger.fabric;
+    const segLedger = sending
+      ? await crmSegmentLedgerFromEnv(db, env, { sharedFabric: ledgerFabric })
+      : { adapter: null, fabric: null, ownsFabric: false, note: null };
+    segmentFabric = segLedger.ownsFabric ? segLedger.fabric : null;
     flow = new WebDraftFlow(db, {
       publisher: sending ? client : null,
       publisherOff: sending ? null : STUDIO_OFF_TEXT,
@@ -1244,6 +1249,7 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
       const removed = await pages.removal.pass();
       // kit 0.12.5: the marks as the service's pass does them (resend, approved proposals, deals ended)
       await marksPass(flow, (line) => console.error(`crm: ${line}`));
+      await segLedger.adapter?.runPass().catch((err: Error) => console.error(`crm: studio segment-ledger error=${err.name || "Error"}`));
       const counts = await flow.drafts.statusCounts();
       const marks = await flow.marks.statusCounts();
       console.log(studioLine(client.status(), counts, resent, marks));
@@ -1258,14 +1264,15 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
     const approvals = new StudioApprovals(flow, { key: vmKey.key, keyError: vmKey.error });
     const keyState = await approvals.publish(true);
     const approveNote = `사진 페이지 승인(전용 주소): STUDIO 승인키 ${studioKeyLabel(keyState)}${approver ? "" : ` · 웹 함수 없음${approverNote}`}`;
-    const ledgerNote = ledger.note ? ` · ${ledger.note}` : "";
+    const ledgerNote = [ledger.note, segLedger.note].filter(Boolean).map((n) => ` · ${n}`).join("");
     console.log(`studio events: ${s.target} · crm.studio → crm_web_drafts · ${sending ? `resend every ${interval} s` : "sending off (CRM_STUDIO_ENABLED=0) - receive only"} · ${pages.note} · ${approveNote}${ledgerNote} (Ctrl+C to stop)`);
     const approving = runStudioApprovals(approvals, { signal: stop.signal });
-    await runStudioLoop(flow, client, { intervalSeconds: interval, signal: stop.signal, statusFile, pages: pages.removal, approvals });
+    await runStudioLoop(flow, client, { intervalSeconds: interval, signal: stop.signal, statusFile, pages: pages.removal, approvals, segmentsLedger: segLedger.adapter });
     await approving;
     return 0;
   } finally {
     await client?.close();
+    await segmentFabric?.close();
     await ledgerFabric?.close();
     await db.close();
   }

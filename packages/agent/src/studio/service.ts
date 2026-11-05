@@ -112,6 +112,8 @@ export async function runStudioLoop(
     pages?: Pick<PageRemoval, "tick"> | null;
     /** Kit 0.12.11: the approval passes (their own loop) - the key's state of the last one goes into the status file. */
     approvals?: { current(): StudioKeyStatus | null } | null;
+    /** PN-19 (P4-4): optional CUS crm.segment <-> NRM aaa.vehicle_cluster replication pass (no-op when legacy/null). */
+    segmentsLedger?: { runPass(): Promise<unknown> } | null;
   },
 ): Promise<void> {
   const log = opts.log ?? ((line: string) => console.log(line));
@@ -123,6 +125,13 @@ export async function runStudioLoop(
       if (client.status().state === "connected") await flow.resendPicks();
       // kit 0.12.5: the marks - resend, approved proposals, deals ended (the flow logs what it sends)
       if (client.status().state === "connected") await marksPass(flow, log);
+      if (opts.segmentsLedger) {
+        try {
+          await opts.segmentsLedger.runPass();
+        } catch (err) {
+          log(`studio segment-ledger pass error=${(err as Error).name || "Error"}`);
+        }
+      }
       // the photo info step's rows are kept a day (kit 0.12.3), the picks 30 days (kit 0.12.4)
       await flow.prunePhotoInfo();
       await flow.prunePicks();

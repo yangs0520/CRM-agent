@@ -1383,6 +1383,65 @@ CREATE UNIQUE INDEX crm_track_events_ledger_once ON crm_track_events (event_id, 
   WHERE event_id IS NOT NULL;
 `,
   },
+  {
+    version: "030_segments_vehicle_clusters",
+    sql: `
+-- ARCHITECTOR PN-19 (P4-4, D-045, Q-CRM-001 Q5): CRM owns authoritative customer segments (crm.segment:SG-<id> on CUS,
+-- 12 P1 fields projected to views.aaa) and maintains a local read-only replica of AAA vehicle clusters
+-- (aaa.vehicle_cluster:VC-<id> on NRM, 4 P1 + 2 P2 fields projected to views.crm). Internal spherical k-means customer
+-- clusters (v6/clustering.ts) remain decoupled and only enter crm_segments when an operator explicitly saves a segment.
+CREATE TABLE crm_segments (
+  segment_id       text PRIMARY KEY CHECK (segment_id ~ '^SG-[0-9A-Za-z_-]{1,77}$'),
+  name             text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+  countries        text[] NOT NULL DEFAULT '{}' CHECK (cardinality(countries) <= 64),
+  price_min_man    int CHECK (price_min_man IS NULL OR price_min_man >= 0),
+  price_max_man    int CHECK (price_max_man IS NULL OR (price_max_man >= 0 AND (price_min_man IS NULL OR price_min_man <= price_max_man))),
+  threshold        double precision NOT NULL DEFAULT 0.70 CHECK (threshold > 0 AND threshold <= 1),
+  notify           boolean NOT NULL DEFAULT false,
+  note             text NOT NULL DEFAULT '' CHECK (char_length(note) <= 500),
+  version          int NOT NULL DEFAULT 1 CHECK (version >= 1),
+  active           boolean NOT NULL DEFAULT true,
+  baseline_at      timestamptz,
+  legacy_group_id  bigint UNIQUE CHECK (legacy_group_id IS NULL OR legacy_group_id > 0),
+  sync_rev         bigint NOT NULL DEFAULT 0 CHECK (sync_rev >= 0),
+  tombstoned       boolean NOT NULL DEFAULT false,
+  ledger_epoch     text CHECK (ledger_epoch IS NULL OR char_length(ledger_epoch) BETWEEN 1 AND 80),
+  entry_hash       text CHECK (entry_hash IS NULL OR entry_hash ~ '^[0-9a-f]{64}$'),
+  view_fingerprint text CHECK (view_fingerprint IS NULL OR view_fingerprint ~ '^[0-9a-f]{64}$'),
+  published_at     timestamptz,
+  updated_by       text NOT NULL DEFAULT 'crm' CHECK (char_length(updated_by) BETWEEN 1 AND 120),
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  updated_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX crm_segments_active_idx ON crm_segments (active, updated_at DESC) WHERE NOT tombstoned;
+CREATE INDEX crm_segments_unpublished_idx ON crm_segments (updated_at ASC) WHERE published_at IS NULL AND sync_rev >= 1;
+
+CREATE TABLE crm_segment_prefs (
+  segment_id text NOT NULL REFERENCES crm_segments (segment_id) ON DELETE CASCADE,
+  ord        int NOT NULL CHECK (ord >= 0 AND ord < 200),
+  kind       text NOT NULL CHECK (kind IN ('NODE', 'SUB', 'CLUSTER', 'FAMILY', 'MAKER', 'RULE', 'LIKE', 'CGROUP')),
+  ref        text NOT NULL CHECK (char_length(ref) BETWEEN 1 AND 160),
+  weight     double precision NOT NULL CHECK (weight >= -10 AND weight <= 10 AND weight <> 0),
+  PRIMARY KEY (segment_id, ord)
+);
+
+CREATE TABLE crm_vehicle_cluster_replica (
+  cluster_id       text PRIMARY KEY CHECK (cluster_id ~ '^VC-[0-9A-Za-z_-]{1,77}$'),
+  source_epoch     text NOT NULL CHECK (char_length(source_epoch) BETWEEN 1 AND 80),
+  sync_rev         bigint NOT NULL CHECK (sync_rev >= 1),
+  seq              bigint NOT NULL DEFAULT 0 CHECK (seq >= 0),
+  node_d           text NOT NULL CHECK (char_length(node_d) BETWEEN 1 AND 200),
+  node_c           text NOT NULL CHECK (char_length(node_c) BETWEEN 1 AND 200),
+  ratio_median     double precision CHECK (ratio_median IS NULL OR ratio_median >= 0),
+  matches          jsonb NOT NULL DEFAULT '[]',
+  feedback         jsonb NOT NULL DEFAULT '[]',
+  view_fingerprint text NOT NULL CHECK (view_fingerprint ~ '^[0-9a-f]{64}$'),
+  entry_hash       text NOT NULL CHECK (entry_hash ~ '^[0-9a-f]{64}$'),
+  synced_at        timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX crm_vehicle_cluster_replica_synced_idx ON crm_vehicle_cluster_replica (synced_at DESC);
+`,
+  },
 ];
 
 /**
