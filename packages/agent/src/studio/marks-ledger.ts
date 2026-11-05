@@ -18,7 +18,7 @@ import type { Db, Queryable } from "../storage/db.js";
 import type { MarkDecisionState, MarkEnded, MarkRequestKind, MarkRequestSource, MarkRowStatus, MarkSource, MarkTransportMode, TrackEventData } from "../storage/marks.js";
 import { COUNTRY_RE, FULL_VIN_I, isMarkLotKey, MARK_REF_RE, MARK_SET_MAX, PLATE_LIKE, siteOfLotKey, STUDIO_REQUEST_ID_RE, TRACK_KINDS, type PhotoSite, type TrackKind } from "./contract.js";
 
-export type LedgerCode = "REQ" | "MRK";
+export type LedgerCode = "REQ" | "MRK" | "CUS" | "NRM";
 export type VmCode = "core" | "edge" | "erp" | "aaa" | "crm" | "studio";
 export type LedgerOp = "create" | "update" | "delete" | "handoff" | "snapshot" | "tombstone";
 
@@ -537,7 +537,7 @@ export class CrmMarkLedgerClient {
 
 export interface LedgerFabric {
   publishEnvelope(env: FabricEnvelope): Promise<void>;
-  snapshotKvBucket(ledger: LedgerCode): Promise<FabricEnvelope[]>;
+  snapshotKvBucket(ledger: LedgerCode, keyPrefix?: string): Promise<FabricEnvelope[]>;
 }
 
 /** Deterministic in-memory JetStream + KV fabric for shadow testing and local verification. */
@@ -565,10 +565,13 @@ export class InMemoryLedgerFabric implements LedgerFabric {
     }
   }
 
-  async snapshotKvBucket(ledger: LedgerCode): Promise<FabricEnvelope[]> {
+  async snapshotKvBucket(ledger: LedgerCode, keyPrefix?: string): Promise<FabricEnvelope[]> {
     const bucket = this.buckets.get(kvBucketName(ledger));
     if (!bucket) return [];
+    const cleanPrefix = (keyPrefix ?? "").replace(/^\.+|\.+$/g, "");
+    const prefix = cleanPrefix ? `${cleanPrefix}.` : "";
     return [...bucket.entries()]
+      .filter(([k]) => !prefix || k.startsWith(prefix))
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([, env]) => structuredClone(env));
   }

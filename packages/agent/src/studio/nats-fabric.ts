@@ -24,6 +24,10 @@ import {
   type LedgerCode,
   type LedgerFabric,
 } from "./marks-ledger.js";
+import {
+  CrmSegmentClusterLedgerAdapter,
+  resolveSegmentTransportModeFromEnv,
+} from "./segments-clusters-ledger.js";
 
 export interface NatsEndpoint {
   host: string;
@@ -560,8 +564,10 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
     }
   }
 
-  async snapshotKvBucket(ledger: LedgerCode): Promise<FabricEnvelope[]> {
+  async snapshotKvBucket(ledger: LedgerCode, keyPrefix?: string): Promise<FabricEnvelope[]> {
     const streamName = `KV_${kvBucketName(ledger)}`;
+    const cleanPrefix = (keyPrefix ?? "").replace(/^\.+|\.+$/g, "");
+    const filterSubject = cleanPrefix ? `$KV.${kvBucketName(ledger)}.${cleanPrefix}.>` : `$KV.${kvBucketName(ledger)}.>`;
     const infoFrame = await this.requestRaw(`$JS.API.STREAM.INFO.${streamName}`, Buffer.from("{}", "utf8"));
     let info: {
       error?: { description?: string };
@@ -662,7 +668,7 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
           config: {
             deliver_subject: deliverInbox,
             deliver_policy: "last_per_subject",
-            filter_subject: `$KV.${kvBucketName(ledger)}.>`,
+            filter_subject: filterSubject,
             ack_policy: "none",
             replay_policy: "instant",
             inactive_threshold: 5_000_000_000,
@@ -769,5 +775,79 @@ export async function crmMarkLedgerFromEnv(
   } catch (err) {
     log(`studio mark-transport mode=${mode} init-error=${(err as Error).message}`);
     return { adapter: null, fabric: null, note: `원장 ${mode} 꺼짐(${(err as Error).name})` };
+  }
+}
+
+/**
+ * Construct `CrmSegmentClusterLedgerAdapter` for `PN-19` (`P4-4` `CUS` `crm.segment` <-> `NRM` `aaa.vehicle_cluster`).
+ * - `legacy` (default): returns `null` with zero NATS/PG calls.
+ * - `dual` / `ledger`: reuses `opts.sharedFabric` if provided or opens its own `NatsTlsLedgerFabric`.
+ */
+export async function crmSegmentLedgerFromEnv(
+  db: Db,
+  env: NodeJS.ProcessEnv,
+  opts?: { log?: (line: string) => void; sharedFabric?: NatsTlsLedgerFabric | null },
+): Promise<{ adapter: CrmSegmentClusterLedgerAdapter | null; fabric: NatsTlsLedgerFabric | null; ownsFabric: boolean; note: string | null }> {
+  const log = opts?.log ?? ((line: string) => console.log(line));
+  const mode = resolveSegmentTransportModeFromEnv(env.CRM_SEGMENT_TRANSPORT, log);
+  if (mode === "legacy") {
+    return { adapter: null, fabric: null, ownsFabric: false, note: null };
+  }
+
+  const epoch = (env.ARCH_EPOCH ?? "").trim();
+  if (!epoch) {
+    log(`studio segment-transport mode=${mode} missing ARCH_EPOCH; segment ledger off`);
+    return { adapter: null, fabric: null, ownsFabric: false, note: `세그먼트 원장 ${mode} 꺼짐(ARCH_EPOCH 없음)` };
+  }
+
+  let fabric = opts?.sharedFabric ?? null;
+  let ownsFabric = false;
+  let targetDesc = "shared";
+
+  if (!fabric) {
+    let settings: NatsSettings | null = null;
+    try {
+      settings = natsSettingsFromEnv(env);
+    } catch (err) {
+      log(`studio segment-transport mode=${mode} nats-config-error=${(err as Error).message}`);
+      return { adapter: null, fabric: null, ownsFabric: false, note: `세그먼트 원장 ${mode} 꺼짐(NATS 설정 오류)` };
+    }
+    if (!settings) {
+      log(`studio segment-transport mode=${mode} missing NATS credentials; segment ledger off`);
+      return { adapter: null, fabric: null, ownsFabric: false, note: `세그먼트 원장 ${mode} 꺼짐(NATS 접속 정보 없음)` };
+    }
+    fabric = new NatsTlsLedgerFabric(settings, { log });
+    ownsFabric = true;
+    targetDesc = describeNats(settings);
+  }
+
+  let hasArchOutbox = false;
+  if ((env.CRM_SEGMENT_ARCH_OUTBOX ?? "").trim() !== "0") {
+    try {
+      const { rows } = await db.query<{ reg: string | null }>("SELECT to_regclass('arch.ledger_entry')::text AS reg");
+      hasArchOutbox = Boolean(rows[0]?.reg);
+    } catch {
+      hasArchOutbox = false;
+    }
+  }
+
+  try {
+    const adapter = new CrmSegmentClusterLedgerAdapter(db, {
+      epoch,
+      transport: mode,
+      fabric,
+      useArchPgOutbox: hasArchOutbox,
+      log,
+    });
+    return {
+      adapter,
+      fabric,
+      ownsFabric,
+      note: `세그먼트 원장 ${mode}(${targetDesc}${hasArchOutbox ? " · outbox" : ""})`,
+    };
+  } catch (err) {
+    if (ownsFabric) await fabric.close().catch(() => undefined);
+    log(`studio segment-transport mode=${mode} init-error=${(err as Error).message}`);
+    return { adapter: null, fabric: null, ownsFabric: false, note: `세그먼트 원장 ${mode} 꺼짐(${(err as Error).name})` };
   }
 }
