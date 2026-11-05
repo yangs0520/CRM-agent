@@ -658,6 +658,7 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
           config: {
             deliver_subject: deliverInbox,
             deliver_policy: "last_per_subject",
+            filter_subject: `$KV.${kvBucketName(ledger)}.>`,
             ack_policy: "none",
             replay_policy: "instant",
             inactive_threshold: 5_000_000_000,

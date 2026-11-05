@@ -324,7 +324,28 @@ class MiniNatsTlsJetStreamServer {
     }
     if (subject.startsWith("$JS.API.CONSUMER.CREATE.")) {
       const stream = subject.slice("$JS.API.CONSUMER.CREATE.".length);
-      const req = JSON.parse(body.toString("utf8")) as { config?: { deliver_subject?: string } };
+      const req = JSON.parse(body.toString("utf8")) as {
+        config?: { deliver_subject?: string; deliver_policy?: string; filter_subject?: string };
+      };
+      if (req.config?.deliver_policy === "last_per_subject" && !req.config?.filter_subject) {
+        if (replyTo) {
+          sendMsg(
+            replyTo,
+            null,
+            Buffer.from(
+              JSON.stringify({
+                error: {
+                  code: 400,
+                  err_code: 10105,
+                  description: "consumer delivery policy is deliver last per subject, but optional filter subject is not set",
+                },
+              }),
+              "utf8",
+            ),
+          );
+        }
+        return;
+      }
       const deliverSubj = req.config?.deliver_subject ?? "";
       const entries = [...(this.kvStreams.get(stream)?.values() ?? [])];
       if (replyTo) {
