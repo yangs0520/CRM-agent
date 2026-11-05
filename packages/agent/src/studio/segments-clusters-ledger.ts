@@ -724,6 +724,18 @@ export class CrmVehicleClusterReplicaMemory {
     return rec ? structuredClone(rec.spec) : null;
   }
 
+  /** Evict cached clusters whose `oid` was removed (`KV-Operation: DEL` / `PURGE`) from `LED_NRM`. */
+  evictMissingOids(presentOids: ReadonlySet<string>): number {
+    let evicted = 0;
+    for (const clusterId of [...this.byClusterId.keys()]) {
+      if (!presentOids.has(`aaa.vehicle_cluster:${clusterId}`)) {
+        this.byClusterId.delete(clusterId);
+        evicted += 1;
+      }
+    }
+    return evicted;
+  }
+
   clustersMatchingSegment(segmentId: string): Array<{ cluster: VehicleClusterSpec; match: ClusterSegmentMatchItem }> {
     validateSegmentId(segmentId);
     const targetOid = `crm.segment:${segmentId}`;
@@ -1028,9 +1040,17 @@ export class CrmSegmentClusterLedgerAdapter {
     if (this.transport === "legacy" || !this.fabric) return 0;
     const items = await this.fabric.snapshotKvBucket("NRM", "aaa.vehicle_cluster");
     let applied = 0;
+    const presentOids = new Set<string>();
+    const presentClusterIds: string[] = [];
 
     for (const env of items) {
       if (env.kind !== "aaa.vehicle_cluster") continue;
+      if (env.op !== "delete" && env.op !== "tombstone") {
+        presentOids.add(env.oid);
+        if (env.oid.startsWith("aaa.vehicle_cluster:")) {
+          presentClusterIds.push(env.oid.slice("aaa.vehicle_cluster:".length));
+        }
+      }
       let res: ReturnType<CrmVehicleClusterReplicaMemory["applyEnvelope"]>;
       try {
         res = this.clusterReplica.applyEnvelope(env);
@@ -1084,6 +1104,14 @@ export class CrmSegmentClusterLedgerAdapter {
         applied += 1;
       }
     }
+
+    // Reconcile clusters removed via NATS KV `KV-Operation: DEL` / `PURGE` (omitted from `snapshotKvBucket`)
+    this.clusterReplica.evictMissingOids(presentOids);
+    await this.db.query(
+      "DELETE FROM crm_vehicle_cluster_replica WHERE NOT (cluster_id = ANY($1::text[]))",
+      [presentClusterIds],
+    );
+
     return applied;
   }
 

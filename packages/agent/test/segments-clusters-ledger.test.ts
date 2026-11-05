@@ -387,6 +387,12 @@ describe("PN-19 (P4-4) CRM CUS crm.segment <-> NRM aaa.vehicle_cluster ledger ad
     expect(hits[0]!.match.score).toBe(0.92);
     expect(hits[0]!.cluster.feedback[0]!.bought).toBe(2);
 
+    // Tombstoning VC-101 on LED_NRM (`KV-Operation: DEL` -> omitted from snapshotKvBucket) evicts from DB & memory
+    await fabric.publishEnvelope(makeNrmClusterEnvelope({ clusterId: "VC-101", syncRev: 2, seq: 4, op: "tombstone" }));
+    await adapter.syncVehicleClustersFromFabric();
+    expect(await adapter.listReplicatedVehicleClusters()).toEqual([]);
+    expect(adapter.clusterReplica.get("VC-101")).toBeNull();
+
     // Tombstoning SG-7 increments sync_rev to 2 and evicts from CUS KV bucket
     const deleted = await adapter.deleteSegment("SG-7", "user:kim", T1);
     expect(deleted).toEqual({ sync_rev: 2, published: true });
