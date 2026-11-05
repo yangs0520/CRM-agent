@@ -249,6 +249,25 @@ export class MarkFlow {
     });
   }
 
+  private fireShadowSyncDual(): void {
+    const ledger = this.opts.ledger;
+    if (!ledger) return;
+    const timeout = new Promise<never>((_, reject) => {
+      const t = setTimeout(() => reject(new Error("ShadowSyncTimeout")), 5_000);
+      t.unref?.();
+    });
+    void Promise.race([
+      ledger.syncFromFabric(this.now().toISOString()).then((applied) => {
+        if (applied > 0) {
+          this.log(`studio dual-ledger-sync applied=${applied} quarantined=${ledger.quarantinedCount}`);
+        }
+      }),
+      timeout,
+    ]).catch((err) => {
+      this.log(`studio dual-ledger-sync-warn error=${(err as Error).name || "Error"}`);
+    });
+  }
+
   private async shadowSubmitDual(row: MarkRequestRow): Promise<void> {
     if (row.kind === "list") {
       await this.opts.ledger!.syncFromFabric(this.now().toISOString());
@@ -423,6 +442,9 @@ export class MarkFlow {
         out.resent += 1;
       }
       return out;
+    }
+    if (this.transport === "dual" && this.opts.ledger) {
+      this.fireShadowSyncDual();
     }
     for (const row of await this.marks.unsent(new Date(now - MARK_RESEND_MS).toISOString())) {
       const e = await this.send(row, false);
