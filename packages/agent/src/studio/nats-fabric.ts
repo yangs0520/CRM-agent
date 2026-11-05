@@ -259,9 +259,9 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
     let lastErr: Error | null = null;
     for (const ep of this.settings.endpoints) {
       try {
-        const sock = await this.connectSingleEndpoint(ep);
+        const { sock, initialRxBuf } = await this.connectSingleEndpoint(ep);
         this.tlsSock = sock;
-        this.rxBuf = Buffer.alloc(0);
+        this.rxBuf = initialRxBuf;
         this.attachWireParser(sock);
         this.updateRefState();
         return sock;
@@ -275,8 +275,8 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
     );
   }
 
-  private connectSingleEndpoint(ep: NatsEndpoint): Promise<TLSSocket> {
-    return new Promise<TLSSocket>((resolve, reject) => {
+  private connectSingleEndpoint(ep: NatsEndpoint): Promise<{ sock: TLSSocket; initialRxBuf: Buffer }> {
+    return new Promise<{ sock: TLSSocket; initialRxBuf: Buffer }>((resolve, reject) => {
       let settled = false;
       let rawSock: Socket | null = null;
       let tlsSock: TLSSocket | null = null;
@@ -296,7 +296,7 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
       timer.unref();
 
       rawSock = connectTcp({ host: ep.host, port: ep.port });
-      rawSock.once("error", (err) => fail(new NatsFabricError("connect", `${ep.host}:${ep.port} ${err.message}`)));
+      rawSock.on("error", (err) => fail(new NatsFabricError("connect", `${ep.host}:${ep.port} ${err.message}`)));
 
       let infoBuf = Buffer.alloc(0);
       const onPlainData = (chunk: Buffer) => {
@@ -320,7 +320,7 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
           ...(isIP(ep.host) ? {} : { servername: ep.host }),
           checkServerIdentity: (_servername, cert) => checkServerIdentity(ep.host, cert),
         });
-        tlsSock.once("error", (err) => fail(new NatsFabricError("connect", `TLS ${ep.host}:${ep.port} ${err.message}`)));
+        tlsSock.on("error", (err) => fail(new NatsFabricError("connect", `TLS ${ep.host}:${ep.port} ${err.message}`)));
         tlsSock.once("secureConnect", () => {
           const connectCmd = JSON.stringify({
             verbose: false,
@@ -335,31 +335,42 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
             headers: true,
             no_responders: true,
           });
-          let hsBuf = Buffer.alloc(0);
+          let hsBuf: Buffer = Buffer.alloc(0);
           const onHsData = (hsChunk: Buffer) => {
-            hsBuf = Buffer.concat([hsBuf, hsChunk]);
-            const nl = findCrlf(hsBuf);
-            if (nl < 0) return;
-            const firstLine = hsBuf.subarray(0, nl).toString("utf8");
-            const rest = hsBuf.subarray(nl + 2);
-            tlsSock!.removeListener("data", onHsData);
-            if (firstLine.startsWith("-ERR")) {
-              fail(new NatsFabricError("permission", `NATS auth/handshake error: ${firstLine}`));
+            hsBuf = hsBuf.length === 0 ? hsChunk : Buffer.concat([hsBuf, hsChunk]);
+            while (hsBuf.length > 0) {
+              const nl = findCrlf(hsBuf);
+              if (nl < 0) {
+                if (hsBuf.length > 65_536) {
+                  fail(new NatsFabricError("protocol", "Oversized NATS handshake frame"));
+                }
+                return;
+              }
+              const line = hsBuf.subarray(0, nl).toString("utf8");
+              hsBuf = hsBuf.subarray(nl + 2);
+              if (line.startsWith("-ERR")) {
+                tlsSock!.removeListener("data", onHsData);
+                fail(new NatsFabricError("permission", `NATS auth/handshake error: ${line}`));
+                return;
+              }
+              if (line === "PING") {
+                tlsSock!.write("PONG\r\n");
+                continue;
+              }
+              if (line.startsWith("INFO ") || line === "+OK") {
+                continue;
+              }
+              if (line === "PONG") {
+                tlsSock!.removeListener("data", onHsData);
+                settled = true;
+                clearTimeout(timer);
+                resolve({ sock: tlsSock!, initialRxBuf: Buffer.from(hsBuf) });
+                return;
+              }
+              tlsSock!.removeListener("data", onHsData);
+              fail(new NatsFabricError("protocol", `Unexpected NATS handshake reply: ${line.slice(0, 40)}`));
               return;
             }
-            if (!firstLine.startsWith("PONG") && !firstLine.startsWith("PING")) {
-              fail(new NatsFabricError("protocol", `Unexpected NATS handshake reply: ${firstLine.slice(0, 40)}`));
-              return;
-            }
-            if (firstLine.startsWith("PING")) {
-              tlsSock!.write("PONG\r\n");
-            }
-            settled = true;
-            clearTimeout(timer);
-            if (rest.length > 0) {
-              this.rxBuf = Buffer.concat([this.rxBuf, rest]);
-            }
-            resolve(tlsSock!);
           };
           tlsSock!.on("data", onHsData);
           tlsSock!.write(`CONNECT ${connectCmd}\r\nPING\r\n`);

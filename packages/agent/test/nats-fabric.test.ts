@@ -143,6 +143,8 @@ class MiniNatsTlsJetStreamServer {
 
   private handleClient(sock: TLSSocket): void {
     let authed = false;
+    let handshakePingSeen = false;
+    let splitPending = false;
     let buf: Buffer = Buffer.alloc(0);
     const subs = new Map<string, { subject: string; remaining: number | null }>();
     const bySubj = (target: string): string[] => {
@@ -186,8 +188,8 @@ class MiniNatsTlsJetStreamServer {
       return -1;
     };
 
-    sock.on("data", (chunk: Buffer) => {
-      buf = Buffer.concat([buf, chunk]);
+    const drainBuf = () => {
+      if (splitPending) return;
       while (buf.length > 0) {
         const nl = findNl(buf);
         if (nl < 0) return;
@@ -211,6 +213,22 @@ class MiniNatsTlsJetStreamServer {
         }
         if (line === "PING") {
           buf = buf.subarray(nl + 2);
+          if (!handshakePingSeen) {
+            handshakePingSeen = true;
+            splitPending = true;
+            // Exercise clustered nats-server v2.15.2 async INFO before PONG AND split-chunk async INFO after PONG
+            sock.write(
+              'INFO {"server_id":"PRE-PONG","ldm":false}\r\nPONG\r\nINFO {"server_id":"SPLIT-CLUSTER","connect_urls":["10.178.0.2:4222"',
+            );
+            setTimeout(() => {
+              splitPending = false;
+              if (!sock.destroyed) {
+                sock.write(',"10.178.0.4:4222","10.178.0.6:4222"]}\r\n');
+                drainBuf();
+              }
+            }, 5).unref();
+            return;
+          }
           sock.write("PONG\r\n");
           continue;
         }
@@ -257,6 +275,11 @@ class MiniNatsTlsJetStreamServer {
         }
         buf = buf.subarray(nl + 2);
       }
+    };
+
+    sock.on("data", (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk]);
+      drainBuf();
     });
   }
 
