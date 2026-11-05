@@ -51,6 +51,7 @@ export * from "./studio/approve.js";
 export * from "./studio/flow.js";
 export * from "./studio/marks.js";
 export * from "./studio/marks-ledger.js";
+export * from "./studio/nats-fabric.js";
 export * from "./studio/service.js";
 export * from "./admin/web-drafts.js";
 export * from "./messages/templates.js";

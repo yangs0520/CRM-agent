@@ -119,6 +119,7 @@ import { erpDriveCommand, type ErpDriveCommand } from "./erp/drive-cli.js";
 import { ApproveClient } from "./studio/approve.js";
 import { REASONS, draftRefText, photoPrefixInput, splitStockIds } from "./studio/contract.js";
 import { DraftInputError, WebDraftFlow } from "./studio/flow.js";
+import { crmMarkLedgerFromEnv, type NatsTlsLedgerFabric } from "./studio/nats-fabric.js";
 import { pageRemovalFromEnv } from "./studio/remove-page.js";
 import { eventHandler, marksPass, runStudioLoop, studioClientFromEnv, studioLine, writeStudioStatus } from "./studio/service.js";
 import { approveConfigFromEnv, STUDIO_OFF_TEXT, studioCustomerPagesFromEnv, studioSendingEnabled } from "./studio/settings.js";
@@ -428,7 +429,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         const { db, location } = await openDb(values.pglite, env);
         await migrate(db);
         const repo = new CrmRepository(db);
-        const drafts = adminDraftFlow(db, env);
+        const drafts = await adminDraftFlow(db, env);
         const server = await startAdminServer(new SettingsStore(db, location), {
           host: values.host,
           port,
@@ -440,6 +441,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         console.log(`관리 화면: http://${shown(server, values.host, port)}  (웹 시안: ${drafts.note} · Ctrl+C to stop)`);
         await untilStopped(server);
         await drafts.client?.close();
+        await drafts.ledgerFabric?.close();
         await db.close();
         return 0;
       }
@@ -846,14 +848,16 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   const { db } = await openDb(values.pglite, env);
   let ticker: NodeJS.Timeout | undefined;
   let studioClient: StudioMqClient | null = null;
+  let studioLedgerFabric: NatsTlsLedgerFabric | null = null;
   let webServer: Server | null = null;
   try {
     await migrate(db);
     // the ERP day-close ledger from Drive (ERP_DRIVE_FOLDER; erp.env): each import relinks the buyers in its transaction
     const erp = cloudSyncErp(env, db);
     // STUDIO_REQUEST (kit 0.12.0): a publish-only /studio client from mq.env, as the admin screen's (connects in the background)
-    const studio = adminDraftFlow(db, env);
+    const studio = await adminDraftFlow(db, env);
     studioClient = studio.client;
+    studioLedgerFabric = studio.ledgerFabric;
     // SIGTERM also ends a pass's wait for photos.ready (STUDIO_PHOTOS) and the thumbnail fetcher between photos
     const stop = new AbortController();
     // kit 0.12.4: the thumbnail fetcher (STUDIO_THUMBS jobs) beside the bridge loop, on its own tick
@@ -908,6 +912,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     if (webServer) await new Promise<void>((resolve) => webServer!.close(() => resolve()));
     await live?.client.close();
     await studioClient?.close();
+    await studioLedgerFabric?.close();
     await db.close();
   }
 }
@@ -1067,7 +1072,10 @@ async function x5CheckCommand(values: { release?: string }, keys: string[], env:
  * client, each only when its settings are there. A bad setting is reported and leaves that half off - the rest of the
  * admin screen still starts.
  */
-function adminDraftFlow(db: Db, env: NodeJS.ProcessEnv): { flow: WebDraftFlow; client: StudioMqClient | null; note: string } {
+async function adminDraftFlow(
+  db: Db,
+  env: NodeJS.ProcessEnv,
+): Promise<{ flow: WebDraftFlow; client: StudioMqClient | null; ledgerFabric: NatsTlsLedgerFabric | null; note: string }> {
   let client: StudioMqClient | null = null;
   let approver: ApproveClient | null = null;
   const notes: string[] = [];
@@ -1095,7 +1103,20 @@ function adminDraftFlow(db: Db, env: NodeJS.ProcessEnv): { flow: WebDraftFlow; c
   // customer photo pages (STUDIO_REQUEST and the approval of a customer's draft): off unless studio-pages.env says true
   const customerPages = studioCustomerPagesFromEnv(env);
   notes.push(`고객 사진 페이지 ${customerPages ? "켜짐" : "꺼짐(sudo g9crm studio pages on)"}`);
-  return { flow: new WebDraftFlow(db, { publisher: client, publisherOff: sending ? null : STUDIO_OFF_TEXT, approver, customerPages }), client, note: notes.join(" · ") };
+  const ledger = sending ? await crmMarkLedgerFromEnv(db, env) : { adapter: null, fabric: null, note: null };
+  if (ledger.note) notes.push(ledger.note);
+  return {
+    flow: new WebDraftFlow(db, {
+      publisher: client,
+      publisherOff: sending ? null : STUDIO_OFF_TEXT,
+      approver,
+      customerPages,
+      marksLedger: ledger.adapter,
+    }),
+    client,
+    ledgerFabric: ledger.fabric,
+    note: notes.join(" · "),
+  };
 }
 
 interface StudioArgs {
@@ -1169,6 +1190,7 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
   if (!Number.isFinite(interval) || interval < 5 || interval > 3600) throw new UsageError(`invalid --interval ${values.interval} (5-3600 s)`);
   const { db } = await openDb(values.pglite, env);
   let client: StudioMqClient | null = null;
+  let ledgerFabric: NatsTlsLedgerFabric | null = null;
   try {
     await migrate(db);
     let flow: WebDraftFlow | null = null;
@@ -1192,7 +1214,15 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
         approverNote = ` (${(err as Error).message})`;
       }
     }
-    flow = new WebDraftFlow(db, { publisher: sending ? client : null, publisherOff: sending ? null : STUDIO_OFF_TEXT, approver, customerPages: studioCustomerPagesFromEnv(env) });
+    const ledger = sending ? await crmMarkLedgerFromEnv(db, env) : { adapter: null, fabric: null, note: null };
+    ledgerFabric = ledger.fabric;
+    flow = new WebDraftFlow(db, {
+      publisher: sending ? client : null,
+      publisherOff: sending ? null : STUDIO_OFF_TEXT,
+      approver,
+      customerPages: studioCustomerPagesFromEnv(env),
+      marksLedger: ledger.adapter,
+    });
     const statusFile = (env.CRM_STUDIO_STATUS_FILE ?? "").trim();
     // kit 0.12.4: customer pages taken down at the deal's end (web.env · studio-pages.env STUDIO_PAGE_KEEP_DAYS)
     const pages = pageRemovalFromEnv(db, env);
@@ -1228,13 +1258,15 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
     const approvals = new StudioApprovals(flow, { key: vmKey.key, keyError: vmKey.error });
     const keyState = await approvals.publish(true);
     const approveNote = `사진 페이지 승인(전용 주소): STUDIO 승인키 ${studioKeyLabel(keyState)}${approver ? "" : ` · 웹 함수 없음${approverNote}`}`;
-    console.log(`studio events: ${s.target} · crm.studio → crm_web_drafts · ${sending ? `resend every ${interval} s` : "sending off (CRM_STUDIO_ENABLED=0) - receive only"} · ${pages.note} · ${approveNote} (Ctrl+C to stop)`);
+    const ledgerNote = ledger.note ? ` · ${ledger.note}` : "";
+    console.log(`studio events: ${s.target} · crm.studio → crm_web_drafts · ${sending ? `resend every ${interval} s` : "sending off (CRM_STUDIO_ENABLED=0) - receive only"} · ${pages.note} · ${approveNote}${ledgerNote} (Ctrl+C to stop)`);
     const approving = runStudioApprovals(approvals, { signal: stop.signal });
     await runStudioLoop(flow, client, { intervalSeconds: interval, signal: stop.signal, statusFile, pages: pages.removal, approvals });
     await approving;
     return 0;
   } finally {
     await client?.close();
+    await ledgerFabric?.close();
     await db.close();
   }
 }
