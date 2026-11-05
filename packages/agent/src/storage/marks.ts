@@ -27,6 +27,8 @@ export type MarkRequestSource = "dispatch" | "screen" | "deal_end";
 export type MarkSource = "dispatch" | "screen";
 export type MarkRowStatus = "requested" | MarkStatus | "refused";
 export type MarkEnded = "cleared" | "expired" | "unmarked";
+export type MarkTransportMode = "mq" | "dual" | "ledger";
+export type MarkDecisionState = "pending" | "accepted" | "done" | "rejected" | "expired" | "superseded";
 
 /** A car of a mark.set as sent: the lot (opaque) and its VIS when known. */
 export interface MarkRequestVehicle {
@@ -60,6 +62,14 @@ export interface MarkRequestRow {
   answer: MarkAnswer | null;
   /** The collector's error token (bad-ref · internal · other), or the CRM's own: no-lots (nothing it could send). */
   error: string | null;
+  /** P4-3 (029_marks_ledger): crm.mark_set:<req_id> or crm.mark_clear:<req_id> when proposed over REQ; null on legacy MQ rows. */
+  request_oid?: string | null;
+  /** P4-3 (029_marks_ledger): transport mode active when created ('mq' | 'dual' | 'ledger'). */
+  transport?: MarkTransportMode;
+  /** P4-3 (029_marks_ledger): LED_REQ decision.state. */
+  decision_state?: MarkDecisionState | null;
+  /** P4-3 (029_marks_ledger): LED_REQ decision.reason_code (OK · OK_PARTIAL · SUPERSEDED · bad-ref …). */
+  decision_reason?: string | null;
 }
 
 export interface MarkRow {
@@ -78,6 +88,14 @@ export interface MarkRow {
   ended: MarkEnded | null;
   created_at: string;
   updated_at: string;
+  /** P4-3 (029_marks_ledger): aaa.mark:MK-<id> OID on MRK; null on legacy MQ rows. */
+  mark_oid?: string | null;
+  /** P4-3 (029_marks_ledger): VIS:<vis8> or LOT:<5-part> shared key (never P:<plate>). */
+  vehicle_key?: string | null;
+  /** P4-3 (029_marks_ledger): prior LOT:<5-part> preserved on LOT -> VIS promotion. */
+  vehicle_key_prev?: string | null;
+  /** P4-3 (029_marks_ledger): latest applied MRK sync_rev. */
+  ledger_sync_rev?: number | null;
 }
 
 /** What an event carries besides its kind, time, lot and car (the data column). */
@@ -87,7 +105,7 @@ export interface TrackEventRow {
   id: number;
   inquiry_id: string;
   customer_id: string;
-  mark_id: number;
+  mark_id: number | null;
   kind: TrackKind;
   at: string;
   lot_key: string | null;
@@ -95,6 +113,10 @@ export interface TrackEventRow {
   data: TrackEventData;
   request_id: string;
   received_at: string;
+  /** P4-3 (029_marks_ledger): MRK aaa.track_event idempotency key ((event_id, inquiry_id) unique). */
+  event_id?: string | null;
+  /** P4-3 (029_marks_ledger): MRK aaa.mark:MK-<id> target OID. */
+  mark_oid?: string | null;
 }
 
 /** What an answer did: applied, duplicate (answered already - nothing changed but a newer stored answer), unknown. */
@@ -131,7 +153,7 @@ const iso = (v: Ts): string | null => (v === null ? null : new Date(v).toISOStri
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 
 const REQUEST_COLUMNS =
-  "request_id, kind, source, screen_request, dispatch_id, inquiry_id, customer_id, country, vehicles, requested_by, created_at, sent_at, send_error, resent_at, answered_at, answer, error";
+  "request_id, kind, source, screen_request, dispatch_id, inquiry_id, customer_id, country, vehicles, requested_by, created_at, sent_at, send_error, resent_at, answered_at, answer, error, request_oid, transport, decision_state, decision_reason";
 type RawRequest = Omit<MarkRequestRow, "created_at" | "sent_at" | "resent_at" | "answered_at"> & { created_at: Ts; sent_at: Ts; resent_at: Ts; answered_at: Ts };
 const toRequest = (r: RawRequest): MarkRequestRow => ({
   ...r,
@@ -142,13 +164,29 @@ const toRequest = (r: RawRequest): MarkRequestRow => ({
   answered_at: iso(r.answered_at),
 });
 
-const MARK_COLUMNS = "inquiry_id, lot_key, customer_id, vis, mark_id::text AS mark_id, status, active, source, request_id, since, until, ended, created_at, updated_at";
-type RawMark = Omit<MarkRow, "mark_id" | "since" | "until" | "created_at" | "updated_at"> & { mark_id: string | null; since: Ts; until: Ts; created_at: Ts; updated_at: Ts };
-const toMark = (r: RawMark): MarkRow => ({ ...r, mark_id: num(r.mark_id), since: iso(r.since), until: iso(r.until), created_at: iso(r.created_at)!, updated_at: iso(r.updated_at)! });
+const MARK_COLUMNS =
+  "inquiry_id, lot_key, customer_id, vis, mark_id::text AS mark_id, status, active, source, request_id, since, until, ended, created_at, updated_at, mark_oid, vehicle_key, vehicle_key_prev, ledger_sync_rev::text AS ledger_sync_rev";
+type RawMark = Omit<MarkRow, "mark_id" | "ledger_sync_rev" | "since" | "until" | "created_at" | "updated_at"> & {
+  mark_id: string | null;
+  ledger_sync_rev: string | null;
+  since: Ts;
+  until: Ts;
+  created_at: Ts;
+  updated_at: Ts;
+};
+const toMark = (r: RawMark): MarkRow => ({
+  ...r,
+  mark_id: num(r.mark_id),
+  ledger_sync_rev: num(r.ledger_sync_rev),
+  since: iso(r.since),
+  until: iso(r.until),
+  created_at: iso(r.created_at)!,
+  updated_at: iso(r.updated_at)!,
+});
 
-const EVENT_COLUMNS = "id::text AS id, inquiry_id, customer_id, mark_id::text AS mark_id, kind, at, lot_key, vis, data, request_id, received_at";
-type RawEvent = Omit<TrackEventRow, "id" | "mark_id" | "at" | "received_at"> & { id: string; mark_id: string; at: Ts; received_at: Ts };
-const toEvent = (r: RawEvent): TrackEventRow => ({ ...r, id: Number(r.id), mark_id: Number(r.mark_id), at: iso(r.at)!, received_at: iso(r.received_at)! });
+const EVENT_COLUMNS = "id::text AS id, inquiry_id, customer_id, mark_id::text AS mark_id, kind, at, lot_key, vis, data, request_id, received_at, event_id, mark_oid";
+type RawEvent = Omit<TrackEventRow, "id" | "mark_id" | "at" | "received_at"> & { id: string; mark_id: string | null; at: Ts; received_at: Ts };
+const toEvent = (r: RawEvent): TrackEventRow => ({ ...r, id: Number(r.id), mark_id: num(r.mark_id), at: iso(r.at)!, received_at: iso(r.received_at)! });
 
 /**
  * A set request whose inquiry was cleared after it (a clear request made later) is not sent any more: sent after the
@@ -549,7 +587,7 @@ export class MarkRepository {
   async eventsOf(inquiryIds: readonly string[], perMark: number): Promise<TrackEventRow[]> {
     if (!inquiryIds.length) return [];
     const { rows } = await this.db.query<RawEvent>(
-      `SELECT ${EVENT_COLUMNS} FROM (SELECT e.*, row_number() OVER (PARTITION BY e.inquiry_id, e.mark_id ORDER BY e.at DESC, e.id DESC) AS n
+      `SELECT ${EVENT_COLUMNS} FROM (SELECT e.*, row_number() OVER (PARTITION BY e.inquiry_id, coalesce(e.mark_oid, e.mark_id::text) ORDER BY e.at DESC, e.id DESC) AS n
          FROM crm_track_events e WHERE e.inquiry_id = ANY($1::text[])) t WHERE t.n <= $2 ORDER BY t.inquiry_id, t.at DESC, t.id DESC`,
       [[...inquiryIds], perMark],
     );

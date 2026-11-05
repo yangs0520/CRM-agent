@@ -135,6 +135,37 @@ function cloudEvent(e: TrackEventRow): CloudTrackEvent {
   };
 }
 
+/**
+ * Strip hammer_manwon before any customer-outbound message (D-045 Q2-5 · owner rule "낙찰가는 내부 확인용 — 고객에게 보내지 않음").
+ * Operator screen state/marks.json keeps hammer_manwon; outbound customer copy always zeroes/nulls it.
+ */
+export function sanitizeCloudTrackEventForCustomer(e: CloudTrackEvent): CloudTrackEvent {
+  return {
+    ...e,
+    result: e.result ? { status: e.result.status, hammer_manwon: null, reason: e.result.reason } : null,
+  };
+}
+
+/**
+ * Customer-outbound view of a single inquiry's tracked cars & events (`D-045` Q2-5).
+ * Enforces `sanitizeCloudTrackEventForCustomer` on every event so `hammer_manwon` never leaves internal operator views.
+ */
+export async function buildCustomerInquiryMarks(db: Db, inquiryId: string, now: Date): Promise<CloudMarkInquiry | null> {
+  const full = await buildMarks(db, now, { available: true });
+  const found = full.inquiries.find((q) => q.inquiry_id === inquiryId);
+  if (!found) return null;
+  return {
+    ...found,
+    cars: found.cars.map((car) => ({
+      ...car,
+      events: car.events.map(sanitizeCloudTrackEventForCustomer),
+    })),
+  };
+}
+
+const markGroupKey = (x: { mark_oid?: string | null; mark_id: number | null }): string | null =>
+  x.mark_oid ?? (x.mark_id !== null ? String(x.mark_id) : null);
+
 export async function buildMarks(db: Db, now: Date, opts: { available: boolean; off?: string | null }): Promise<CloudMarks> {
   const repo = new MarkRepository(db);
   const since = new Date(now.getTime() - MARKS_DAYS * 86_400_000).toISOString();
@@ -153,24 +184,33 @@ export async function buildMarks(db: Db, now: Date, opts: { available: boolean; 
     inquiries: recent.map((q) => {
       const rows = marks.filter((m) => m.inquiry_id === q.inquiry_id);
       const evs = events.filter((e) => e.inquiry_id === q.inquiry_id);
-      const byMark = new Map<number, TrackEventRow[]>();
-      for (const e of evs) byMark.set(e.mark_id, [...(byMark.get(e.mark_id) ?? []), e]);
+      // Map legacy numeric mark_id -> mark_oid when a migrated car row carries both, so historical MQ events stay grouped.
+      const markIdAlias = new Map<number, string>();
+      for (const m of rows) {
+        if (m.mark_id !== null && m.mark_oid) markIdAlias.set(m.mark_id, m.mark_oid);
+      }
+      const byMark = new Map<string, TrackEventRow[]>();
+      for (const e of evs) {
+        const key = e.mark_oid ?? (e.mark_id !== null ? (markIdAlias.get(e.mark_id) ?? String(e.mark_id)) : null);
+        if (key !== null) byMark.set(key, [...(byMark.get(key) ?? []), e]);
+      }
       // one car per mark: a car asked for on two lots of it (a relisting) is the one shown first
       const cars: Array<CloudMarkCar & { order: string }> = [];
-      const shown = new Set<number>();
+      const shown = new Set<string>();
       for (const m of rows) {
-        if (m.mark_id !== null && shown.has(m.mark_id)) continue;
-        if (m.mark_id !== null) shown.add(m.mark_id);
+        const key = markGroupKey(m);
+        if (key !== null && shown.has(key)) continue;
+        if (key !== null) shown.add(key);
         cars.push({
           vis: m.vis, house: markHouse(m.lot_key), status: m.status, active: m.active, source: m.source, since: m.since, until: m.until, ended: m.ended,
-          events: (m.mark_id !== null ? byMark.get(m.mark_id) ?? [] : []).map(cloudEvent), order: m.created_at,
+          events: (key !== null ? byMark.get(key) ?? [] : []).map(cloudEvent), order: m.created_at,
         });
       }
       // events of a mark no car row holds: a car of their own - tracked unless the collector said it expired or a clear
       // it did came after the newest event (a cleared mark gets no event)
       const cleared = clears.get(q.inquiry_id) ?? null;
-      for (const [markId, list] of byMark) {
-        if (shown.has(markId)) continue;
+      for (const [markKey, list] of byMark) {
+        if (shown.has(markKey)) continue;
         const expiry = list.find((e) => e.kind === "EXPIRED");
         const first = list[list.length - 1]!;
         const clear = !expiry && cleared !== null && Date.parse(cleared) >= Date.parse(list[0]!.at) ? cleared : null;
