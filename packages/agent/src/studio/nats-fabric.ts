@@ -296,6 +296,7 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
       timer.unref();
 
       rawSock = connectTcp({ host: ep.host, port: ep.port });
+      rawSock.setNoDelay(true);
       rawSock.on("error", (err) => fail(new NatsFabricError("connect", `${ep.host}:${ep.port} ${err.message}`)));
 
       let infoBuf = Buffer.alloc(0);
@@ -517,15 +518,11 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
         const hdrLines = ["NATS/1.0", ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`), "", ""].join("\r\n");
         const hdrBuf = Buffer.from(hdrLines, "utf8");
         const totalLen = hdrBuf.length + body.length;
-        sock.write(subWire);
-        sock.write(`HPUB ${subject} ${inbox} ${hdrBuf.length} ${totalLen}\r\n`);
-        sock.write(hdrBuf);
-        sock.write(body);
-        sock.write("\r\n");
+        const prefixBuf = Buffer.from(`${subWire}HPUB ${subject} ${inbox} ${hdrBuf.length} ${totalLen}\r\n`, "utf8");
+        sock.write(Buffer.concat([prefixBuf, hdrBuf, body, Buffer.from("\r\n", "utf8")]));
       } else {
-        sock.write(`${subWire}PUB ${subject} ${inbox} ${body.length}\r\n`);
-        sock.write(body);
-        sock.write("\r\n");
+        const prefixBuf = Buffer.from(`${subWire}PUB ${subject} ${inbox} ${body.length}\r\n`, "utf8");
+        sock.write(Buffer.concat([prefixBuf, body, Buffer.from("\r\n", "utf8")]));
       }
     });
   }
@@ -587,6 +584,7 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
     const deliverInbox = `_INBOX.${randomBytes(12).toString("hex")}`;
     const byKey = new Map<string, FabricEnvelope>();
     let consumerName = "";
+    let cleanupDone = (): void => undefined;
 
     this.inFlight += 1;
     this.updateRefState();
@@ -597,6 +595,7 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
 
       const donePromise = new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
+          this.pendingErrRejectors.delete(onErr);
           reject(new NatsFabricError("timeout", `KV snapshot timeout on ${streamName}`));
         }, this.settings.requestTimeoutMs);
         timer.unref();
@@ -608,12 +607,17 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
         };
         this.pendingErrRejectors.add(onErr);
 
-        notifyDone = () => {
+        cleanupDone = () => {
           clearTimeout(timer);
           this.pendingErrRejectors.delete(onErr);
+        };
+
+        notifyDone = () => {
+          cleanupDone();
           resolve();
         };
       });
+      donePromise.catch(() => undefined);
 
       this.subs.set(deliverSid, (frame) => {
         // Ignore JetStream idle heartbeat / flow-control status frames (100)
@@ -685,6 +689,7 @@ export class NatsTlsLedgerFabric implements LedgerFabric {
       }
       await donePromise;
     } finally {
+      cleanupDone();
       this.subs.delete(deliverSid);
       if (!sock.destroyed) sock.write(`UNSUB ${deliverSid}\r\n`);
       this.inFlight = Math.max(0, this.inFlight - 1);

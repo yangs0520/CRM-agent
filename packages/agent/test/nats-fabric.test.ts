@@ -93,6 +93,7 @@ class MiniNatsTlsJetStreamServer {
     ["KV_LED_REQ", new Map()],
     ["KV_LED_MRK", new Map()],
   ]);
+  failNextConsumerCreate = false;
   private nextSeq = 1;
   private server: TcpServer | null = null;
   private readonly sockets = new Set<Socket>();
@@ -105,6 +106,7 @@ class MiniNatsTlsJetStreamServer {
 
   async listen(): Promise<number> {
     this.server = createTcpServer((raw) => {
+      raw.setNoDelay(true);
       this.sockets.add(raw);
       raw.once("close", () => this.sockets.delete(raw));
       raw.write(
@@ -169,14 +171,11 @@ class MiniNatsTlsJetStreamServer {
             "utf8",
           );
           const tot = hdrBuf.length + body.length;
-          sock.write(`HMSG ${subject} ${sid}${replyTo ? ` ${replyTo}` : ""} ${hdrBuf.length} ${tot}\r\n`);
-          sock.write(hdrBuf);
-          sock.write(body);
-          sock.write("\r\n");
+          const pfx = Buffer.from(`HMSG ${subject} ${sid}${replyTo ? ` ${replyTo}` : ""} ${hdrBuf.length} ${tot}\r\n`, "utf8");
+          sock.write(Buffer.concat([pfx, hdrBuf, body, Buffer.from("\r\n", "utf8")]));
         } else {
-          sock.write(`MSG ${subject} ${sid}${replyTo ? ` ${replyTo}` : ""} ${body.length}\r\n`);
-          sock.write(body);
-          sock.write("\r\n");
+          const pfx = Buffer.from(`MSG ${subject} ${sid}${replyTo ? ` ${replyTo}` : ""} ${body.length}\r\n`, "utf8");
+          sock.write(Buffer.concat([pfx, body, Buffer.from("\r\n", "utf8")]));
         }
       }
     };
@@ -324,6 +323,17 @@ class MiniNatsTlsJetStreamServer {
     }
     if (subject.startsWith("$JS.API.CONSUMER.CREATE.")) {
       const stream = subject.slice("$JS.API.CONSUMER.CREATE.".length);
+      if (this.failNextConsumerCreate) {
+        this.failNextConsumerCreate = false;
+        if (replyTo) {
+          sendMsg(
+            replyTo,
+            null,
+            Buffer.from(JSON.stringify({ error: { code: 503, description: "simulated raft election" } }), "utf8"),
+          );
+        }
+        return;
+      }
       const req = JSON.parse(body.toString("utf8")) as {
         config?: { deliver_subject?: string; deliver_policy?: string; filter_subject?: string };
       };
@@ -575,6 +585,26 @@ describe("NatsTlsLedgerFabric & PN-18 dual shadow wiring", () => {
       await (wired.fabric as NatsTlsLedgerFabric).publishEnvelope(delEnv);
       const reqSnap = await wired.fabric!.snapshotKvBucket("REQ");
       expect(reqSnap.find((e) => e.oid === dummyEntry.oid)).toBeUndefined();
+
+      // Verify transient CONSUMER.CREATE failure cleans up donePromise timer without unhandledRejection
+      let unhandled = 0;
+      const onUnhandled = () => {
+        unhandled += 1;
+      };
+      process.on("unhandledRejection", onUnhandled);
+      const shortTimeoutFabric = new NatsTlsLedgerFabric({
+        ...natsSettingsFromEnv(env)!,
+        requestTimeoutMs: 80,
+      });
+      try {
+        srv.failNextConsumerCreate = true;
+        await expect(shortTimeoutFabric.snapshotKvBucket("MRK")).rejects.toThrow(/simulated raft election/);
+        await new Promise((r) => setTimeout(r, 180));
+        expect(unhandled).toBe(0);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+        await shortTimeoutFabric.close();
+      }
 
       await wired.fabric?.close();
     } finally {
