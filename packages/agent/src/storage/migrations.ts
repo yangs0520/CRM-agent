@@ -1353,6 +1353,36 @@ ALTER TABLE crm_tg_media ADD COLUMN preview_retry_at timestamptz;
 CREATE INDEX crm_tg_media_preview_retry ON crm_tg_media (preview_retry_at) WHERE preview_retry_at IS NOT NULL;
 `,
   },
+  {
+    version: "029_marks_ledger",
+    sql: `
+-- ARCHITECTOR P4-3 (D-045 · Q-CRM-001 Q1~Q4; studio/marks-ledger.ts): additive shared-ledger columns and idempotency
+-- indexes on 018_marks tables so CRM_MARK_TRANSPORT=mq|dual|ledger (default mq) can propose arch.request
+-- (crm.mark_set:<req_id> · crm.mark_clear:<req_id>) onto REQ and project LED_MRK (aaa.mark · aaa.track_event) + LED_REQ
+-- into local rows with zero AAA RPCs. Legacy MQ rows (event_id IS NULL, mark_id bigint) keep their exact constraints.
+ALTER TABLE crm_mark_requests
+  ADD COLUMN request_oid     text CHECK (request_oid ~ '^crm[.]mark_(set|clear):[0-9a-f]{32}$'),
+  ADD COLUMN transport       text NOT NULL DEFAULT 'mq' CHECK (transport IN ('mq', 'dual', 'ledger')),
+  ADD COLUMN decision_state  text CHECK (decision_state IN ('pending', 'accepted', 'done', 'rejected', 'expired', 'superseded')),
+  ADD COLUMN decision_reason text CHECK (char_length(decision_reason) <= 80);
+CREATE UNIQUE INDEX crm_mark_requests_request_oid ON crm_mark_requests (request_oid) WHERE request_oid IS NOT NULL;
+
+ALTER TABLE crm_marks
+  ADD COLUMN mark_oid         text CHECK (mark_oid ~ '^aaa[.]mark:MK-[0-9A-Za-z_-]+$'),
+  ADD COLUMN vehicle_key      text CHECK (vehicle_key ~ '^(VIS:[A-HJ-NPR-Z0-9]{8}|LOT:(kcar|glovis|kolon)[|][^|[:space:]]{1,40}[|][^|[:space:]]{0,20}[|][^|[:space:]]{0,20}[|][^|[:space:]]{1,40})$'),
+  ADD COLUMN vehicle_key_prev text CHECK (vehicle_key_prev ~ '^(VIS:[A-HJ-NPR-Z0-9]{8}|LOT:(kcar|glovis|kolon)[|][^|[:space:]]{1,40}[|][^|[:space:]]{0,20}[|][^|[:space:]]{0,20}[|][^|[:space:]]{1,40})$'),
+  ADD COLUMN ledger_sync_rev  bigint CHECK (ledger_sync_rev >= 0);
+CREATE INDEX crm_marks_mark_oid ON crm_marks (mark_oid) WHERE mark_oid IS NOT NULL;
+
+ALTER TABLE crm_track_events
+  ALTER COLUMN mark_id DROP NOT NULL,
+  ADD COLUMN event_id text CHECK (char_length(event_id) BETWEEN 1 AND 120),
+  ADD COLUMN mark_oid text CHECK (mark_oid ~ '^aaa[.]mark:MK-[0-9A-Za-z_-]+$'),
+  ADD CONSTRAINT crm_track_events_mark_ref_check CHECK (mark_id IS NOT NULL OR mark_oid IS NOT NULL);
+CREATE UNIQUE INDEX crm_track_events_ledger_once ON crm_track_events (event_id, inquiry_id)
+  WHERE event_id IS NOT NULL;
+`,
+  },
 ];
 
 /**

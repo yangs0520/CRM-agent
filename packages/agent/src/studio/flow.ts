@@ -41,8 +41,10 @@ import {
   REASONS,
   type StudioType,
 } from "./contract.js";
+import type { MarkTransportMode } from "../storage/marks.js";
 import { shortRequestId } from "./client.js";
 import { MarkFlow } from "./marks.js";
+import type { CrmMarkLedgerAdapter } from "./marks-ledger.js";
 import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT, PLATE_CHECK_REQUIRED } from "./settings.js";
 
 /** The publishing half of the /studio client (StudioMqClient; tests may pass a stand-in). */
@@ -99,6 +101,9 @@ export interface WebDraftFlowOptions {
    * with a link) and approved (a draft with crm_web_draft_links rows). Default false - refused with the reason.
    */
   customerPages?: boolean;
+  /** P4-3 optional shared ledger adapter for AAA mark & track (`CRM_MARK_TRANSPORT=mq|dual|ledger`). */
+  marksLedger?: CrmMarkLedgerAdapter | null;
+  marksTransport?: MarkTransportMode;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -128,7 +133,14 @@ export class WebDraftFlow {
     this.picks = new PhotoPickRepository(db);
     this.now = opts.now ?? (() => new Date());
     this.log = opts.log ?? ((line) => console.log(line));
-    this.marks = new MarkFlow(db, { publisher: opts.publisher, publisherOff: opts.publisherOff ?? null, now: this.now, log: this.log });
+    this.marks = new MarkFlow(db, {
+      publisher: opts.publisher,
+      publisherOff: opts.publisherOff ?? null,
+      ledger: opts.marksLedger ?? null,
+      transport: opts.marksTransport,
+      now: this.now,
+      log: this.log,
+    });
   }
 
   get canRequest(): boolean {

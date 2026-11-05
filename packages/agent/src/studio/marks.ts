@@ -29,12 +29,13 @@
 import { createHash } from "node:crypto";
 import { VIS_RE } from "@crm/contracts";
 import type { Db } from "../storage/db.js";
-import { MarkRepository, type MarkRequestKind, type MarkRequestRow, type MarkRequestSource, type MarkRequestVehicle } from "../storage/marks.js";
+import { MarkRepository, type MarkRequestKind, type MarkRequestRow, type MarkRequestSource, type MarkRequestVehicle, type MarkTransportMode } from "../storage/marks.js";
 import type { EventOutcome } from "../storage/web-drafts.js";
 import { MqError } from "../mq/client.js";
 import { shortRequestId } from "./client.js";
 import { COUNTRY_RE, isMarkLotKey, MARK_REF_RE, MARK_SET_MAX, markClearBody, markListBody, markSetBody, STUDIO_REQUEST_ID_RE, type MarkInbound, type MarkStatus, type StudioType } from "./contract.js";
 import type { StudioPublisher } from "./flow.js";
+import { parseMarkTransportMode, resolveMarkTransportModeFromEnv, type CrmMarkLedgerAdapter } from "./marks-ledger.js";
 
 export class MarkInputError extends Error {
   override name = "MarkInputError";
@@ -42,6 +43,8 @@ export class MarkInputError extends Error {
 
 /** Marks cannot be asked for: no MQ /studio settings on this VM (CRM_STUDIO_ENABLED=0 says its own STUDIO_OFF_TEXT). */
 export const MARKS_OFF_TEXT = "MQ(/studio) 접속 정보가 없어 AAA 추적을 요청할 수 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하세요";
+/** Marks cannot be asked for in ledger mode when no ledger adapter is configured. */
+export const MARKS_LEDGER_OFF_TEXT = "원장(LEDGER) 어댑터가 설정되지 않아 AAA 추적을 요청할 수 없습니다";
 /** None of the cars has a lot the collector can take. */
 export const MARK_NO_LOTS = "추적할 수 있는 출품이 없습니다 — 수집기 출품 키가 없는 차량입니다";
 /** A request the broker has not confirmed goes again after this long (the screen that made it may still be sending). */
@@ -70,10 +73,14 @@ export const markRequestId = (text: string): string => createHash("sha256").upda
 const by40 = (by: string): string => [...by.trim()].slice(0, 40).join("").trim();
 
 export interface MarkFlowOptions {
-  /** null = MQ is not configured (or sending is switched off): requests cannot be made. */
+  /** null = MQ is not configured (or sending is switched off): requests cannot be made in mq/dual mode. */
   publisher: StudioPublisher | null;
   /** Why there is no publisher, in Korean, when it is not "no MQ settings" (CRM_STUDIO_ENABLED=0). */
   publisherOff?: string | null;
+  /** P4-3 shared ledger adapter (`CRM_MARK_TRANSPORT=mq|dual|ledger`, default `mq`). */
+  ledger?: CrmMarkLedgerAdapter | null;
+  /** Explicit transport override; defaults to `ledger?.transport ?? parseMarkTransportMode(process.env.CRM_MARK_TRANSPORT)`. */
+  transport?: MarkTransportMode;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -96,6 +103,7 @@ interface RequestInput {
 
 export class MarkFlow {
   readonly marks: MarkRepository;
+  readonly transport: MarkTransportMode;
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
   /** The passes' sending is held until this time (ms) after a refused publish; why. */
@@ -109,14 +117,29 @@ export class MarkFlow {
     this.marks = new MarkRepository(db);
     this.now = opts.now ?? (() => new Date());
     this.log = opts.log ?? ((line) => console.log(line));
+    this.transport =
+      opts.transport !== undefined
+        ? parseMarkTransportMode(opts.transport)
+        : opts.ledger?.transport ?? resolveMarkTransportModeFromEnv(process.env.CRM_MARK_TRANSPORT, this.log);
+    if (opts.ledger && this.transport !== "mq" && opts.ledger.transport !== this.transport) {
+      throw new RangeError(`MarkFlow transport ("${this.transport}") must match CrmMarkLedgerAdapter.transport ("${opts.ledger.transport}")`);
+    }
+    if (this.transport === "ledger" && !opts.ledger) {
+      this.log("studio mark-transport mode=ledger configured without CrmMarkLedgerAdapter; AAA mark requests remain off until PN-18 NATS wiring");
+    } else if (this.transport === "dual" && !opts.ledger) {
+      this.log("studio mark-transport mode=dual configured without CrmMarkLedgerAdapter; running MQ primary only");
+    }
   }
 
   get canRequest(): boolean {
-    return !!this.opts.publisher;
+    return this.transport === "ledger" ? !!this.opts.ledger : !!this.opts.publisher;
   }
 
   /** Why marks cannot be asked for (Korean), or null when they can. */
   get requestOffText(): string | null {
+    if (this.transport === "ledger") {
+      return this.opts.ledger ? null : this.opts.publisherOff ?? MARKS_LEDGER_OFF_TEXT;
+    }
     return this.opts.publisher ? null : this.opts.publisherOff ?? MARKS_OFF_TEXT;
   }
 
@@ -132,7 +155,7 @@ export class MarkFlow {
    * first, then mark.set goes (customerRef = the customer id, `by` = the actor cut to 40 characters).
    */
   async set(p: RequestInput & { source: "dispatch" | "screen"; dispatchId?: string | null; country: string | null; vehicles: ReadonlyArray<{ lot_key: string; vis: string | null }> }): Promise<MarkRequestResult & { skipped: number }> {
-    if (!this.opts.publisher) throw new MarkInputError(this.requestOffText!);
+    if (!this.canRequest) throw new MarkInputError(this.requestOffText!);
     const by = this.check(p);
     const country = p.country === null ? null : p.country.trim().toUpperCase();
     if (country !== null && !COUNTRY_RE.test(country)) throw new MarkInputError("국가는 ISO 3166-1 두 글자입니다 (예: KZ)");
@@ -153,13 +176,13 @@ export class MarkFlow {
 
   /** mark.clear {inquiryId}: the screen's [추적 끝] or the customer's deal end. Idempotent by requestId like set. */
   async clear(p: RequestInput & { source: "screen" | "deal_end" }): Promise<MarkRequestResult> {
-    if (!this.opts.publisher) throw new MarkInputError(this.requestOffText!);
+    if (!this.canRequest) throw new MarkInputError(this.requestOffText!);
     return this.request("clear", p.source, { ...p, by: this.check(p) });
   }
 
-  /** mark.list {inquiryId}: the screen's [추적 새로 고침] - the collector answers mark.state. Idempotent by requestId like set. */
+  /** mark.list {inquiryId}: the screen's [추적 새로 고침] - the collector answers mark.state (or zero-RPC sync in ledger mode). */
   async list(p: RequestInput): Promise<MarkRequestResult> {
-    if (!this.opts.publisher) throw new MarkInputError(this.requestOffText!);
+    if (!this.canRequest) throw new MarkInputError(this.requestOffText!);
     return this.request("list", "screen", { ...p, by: this.check(p) });
   }
 
@@ -208,8 +231,102 @@ export class MarkFlow {
         }
       }
     }
-    const error = await this.send(row, false);
+    const error = this.transport === "ledger" ? await this.sendLedger(row) : await this.send(row, false);
+    if (this.transport === "dual" && error === null && this.opts.ledger) {
+      // Non-blocking fire-and-forget shadow with 2s timeout so slow fabric never delays primary MQ requests
+      this.fireShadowDual(row);
+    }
     return { row: (await this.marks.getRequest(row.request_id)) ?? row, sent: error === null, error };
+  }
+
+  private fireShadowDual(row: MarkRequestRow): void {
+    const timeout = new Promise<never>((_, reject) => {
+      const t = setTimeout(() => reject(new Error("ShadowTimeout")), 2_000);
+      t.unref?.();
+    });
+    void Promise.race([this.shadowSubmitDual(row), timeout]).catch((err) => {
+      this.log(`studio ${TYPE_OF[row.kind]} dual-ledger-warn request=${shortRequestId(row.request_id)} error=${(err as Error).name || "Error"}`);
+    });
+  }
+
+  private async shadowSubmitDual(row: MarkRequestRow): Promise<void> {
+    if (row.kind === "list") {
+      await this.opts.ledger!.syncFromFabric(this.now().toISOString());
+      return;
+    }
+    await this.opts.ledger!.submitRequest({
+      requestId: row.request_id,
+      kind: row.kind,
+      source: row.source,
+      inquiryId: row.inquiry_id,
+      customerId: row.customer_id,
+      country: row.country,
+      vehicles: row.vehicles,
+      by: row.requested_by,
+      orderAt: new Date(row.created_at),
+      at: new Date(row.created_at),
+    });
+    this.log(`studio ${TYPE_OF[row.kind]} dual-ledger-submitted request=${shortRequestId(row.request_id)} source=${row.source}`);
+  }
+
+  private async sendLedger(row: MarkRequestRow): Promise<string | null> {
+    if (!this.opts.ledger) return MARKS_LEDGER_OFF_TEXT;
+    if (row.kind === "list") {
+      try {
+        const applied = await this.opts.ledger.syncFromFabric(this.now().toISOString());
+        const nowIso = this.now().toISOString();
+        await this.db.query(
+          `UPDATE crm_mark_requests
+              SET transport = 'ledger',
+                  decision_state = 'done',
+                  sent_at = coalesce(sent_at, $2::timestamptz),
+                  send_error = NULL,
+                  answered_at = coalesce(answered_at, $2::timestamptz)
+            WHERE request_id = $1`,
+          [row.request_id, nowIso],
+        );
+        this.log(`studio mark.list ledger-sync request=${shortRequestId(row.request_id)} applied=${applied}`);
+        return null;
+      } catch (err) {
+        const e = errText(err);
+        await this.marks.markSendError(row.request_id, e);
+        return e;
+      }
+    }
+
+    const superseded = await this.db.transaction(async (tx) => {
+      await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`crm-mark:${row.inquiry_id}`]);
+      if (await this.marks.superseded(row, tx)) {
+        await this.marks.markSendError(row.request_id, MARK_SUPERSEDED, tx);
+        return true;
+      }
+      return false;
+    });
+    if (superseded) {
+      this.log(`studio ${TYPE_OF[row.kind]} superseded request=${shortRequestId(row.request_id)} source=${row.source}`);
+      return MARK_SUPERSEDED;
+    }
+
+    try {
+      await this.opts.ledger.submitRequest({
+        requestId: row.request_id,
+        kind: row.kind,
+        source: row.source,
+        inquiryId: row.inquiry_id,
+        customerId: row.customer_id,
+        country: row.country,
+        vehicles: row.vehicles,
+        by: row.requested_by,
+        orderAt: new Date(row.created_at),
+        at: new Date(row.created_at),
+      });
+      this.log(`studio ${TYPE_OF[row.kind]} ledger-submitted request=${shortRequestId(row.request_id)} source=${row.source}${row.kind === "set" ? ` vehicles=${row.vehicles.length}` : ""}`);
+      return null;
+    } catch (err) {
+      const e = errText(err);
+      await this.marks.markSendError(row.request_id, e);
+      return e;
+    }
   }
 
   /**
@@ -289,8 +406,24 @@ export class MarkFlow {
    */
   async resend(): Promise<{ resent: number; errors: number }> {
     const out = { resent: 0, errors: 0 };
-    if (!this.opts.publisher || this.hold) return out;
+    if (!this.canRequest || this.hold) return out;
     const now = this.now().getTime();
+    if (this.transport === "ledger") {
+      if (!this.opts.ledger) return { ...out, errors: 1 };
+      try {
+        await this.opts.ledger.syncFromFabric(this.now().toISOString());
+      } catch (err) {
+        this.log(`studio ledger-sync error=${errText(err)}`);
+        return { ...out, errors: 1 };
+      }
+      for (const row of await this.marks.unsent(new Date(now - MARK_RESEND_MS).toISOString())) {
+        const e = await this.sendLedger(row);
+        if (e === MARK_SUPERSEDED) continue;
+        if (e) return { ...out, errors: 1 };
+        out.resent += 1;
+      }
+      return out;
+    }
     for (const row of await this.marks.unsent(new Date(now - MARK_RESEND_MS).toISOString())) {
       const e = await this.send(row, false);
       if (e === MARK_SUPERSEDED) continue;
@@ -316,7 +449,7 @@ export class MarkFlow {
    */
   async autoMarkApproved(limit = MARK_PASS_LIMIT): Promise<{ requested: number; empty: number; errors: number }> {
     const out = { requested: 0, empty: 0, errors: 0 };
-    if (!this.opts.publisher || this.hold) return out;
+    if (!this.canRequest || this.hold) return out;
     const since = await this.marks.cutoff();
     if (!since) return out;
     // kit 0.12.11: a Telegram send still inside its cancel window waits for the next pass (a cancelled one never comes)
@@ -347,7 +480,7 @@ export class MarkFlow {
    */
   async clearEndedDeals(limit = MARK_PASS_LIMIT): Promise<{ cleared: number; errors: number }> {
     const out = { cleared: 0, errors: 0 };
-    if (!this.opts.publisher || this.hold) return out;
+    if (!this.canRequest || this.hold) return out;
     for (const x of await this.marks.endedInquiries(limit)) {
       const r = await this.clear({ requestId: markRequestId(`crm-mark-dealend:${x.inquiry_id}:${x.ended}`), source: "deal_end", inquiryId: x.inquiry_id, customerId: x.customer_id, by: DEAL_END_BY });
       if (!r.sent) return { ...out, errors: 1 };
