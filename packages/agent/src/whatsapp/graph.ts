@@ -118,14 +118,26 @@ export class WaGraph {
     return new Secret(token);
   }
 
-  /** WABA ids in the token's whatsapp_business_management grant (debug_token, called with the app token). */
+  /**
+   * WABA ids in the token's whatsapp_business_management grant (debug_token, called with the app token). When Meta
+   * refuses the app token (an HTTP error reply - e.g. the stored app secret is not this app's), the token is asked
+   * about itself once; no reply, a timeout or a malformed reply is not retried.
+   */
   async grantedWabas(token: Secret, appId: string, appSecret: Secret): Promise<string[]> {
     metaId(appId, "앱 ID");
-    const body = await this.#call("GET", "/debug_token", {
-      query: new URLSearchParams({ input_token: token.reveal() }),
-      auth: new Secret(`${appId}|${appSecret.reveal()}`),
-      secrets: [token.reveal(), appSecret.reveal()],
-    });
+    const ask = (auth: Secret): Promise<unknown> =>
+      this.#call("GET", "/debug_token", {
+        query: new URLSearchParams({ input_token: token.reveal() }),
+        auth,
+        secrets: [token.reveal(), appSecret.reveal()],
+      });
+    let body: unknown;
+    try {
+      body = await ask(new Secret(`${appId}|${appSecret.reveal()}`));
+    } catch (err) {
+      if (!(err instanceof GraphError) || err.kind !== "HTTP" || err.status < 400) throw err;
+      body = await ask(token);
+    }
     const data = (body as { data?: unknown }).data;
     if (!isObject(data)) throw new GraphError("SCHEMA", "debug_token 응답 형식이 다릅니다");
     if (data.is_valid === false) throw new GraphError("HTTP", "토큰이 유효하지 않습니다(debug_token)");

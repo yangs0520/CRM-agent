@@ -120,6 +120,26 @@ describe("Graph calls", () => {
     expect((await failure(client().grantedWabas(new Secret(TOKEN), APP_ID, new Secret(APP_SECRET)))).kind).toBe("SCHEMA");
   });
 
+  it("grantedWabas: an HTTP refusal of the app token is retried once with the token itself; no reply or a malformed reply is not", async () => {
+    const lists = { data: { is_valid: true, granular_scopes: [{ scope: "whatsapp_business_management", target_ids: [WABA] }] } };
+    const refusal = { status: 400, json: { error: { message: "Invalid OAuth access token", code: 190 } } };
+    mock.on("GET /debug_token", (q) => (q.headers.authorization === `Bearer ${TOKEN}` ? { json: lists } : refusal));
+    expect(await client({ token: null }).grantedWabas(new Secret(TOKEN), APP_ID, new Secret(APP_SECRET))).toEqual([WABA]);
+    expect(mock.requests.map((q) => q.headers.authorization)).toEqual([`Bearer ${APP_ID}|${APP_SECRET}`, `Bearer ${TOKEN}`]);
+    expect(mock.requests.every((q) => q.query.get("input_token") === TOKEN)).toBe(true);
+    // refused both ways: the second refusal is the error, with its status
+    mock.requests.length = 0;
+    mock.on("GET /debug_token", refusal);
+    const both = await failure(client().grantedWabas(new Secret(TOKEN), APP_ID, new Secret(APP_SECRET)));
+    expect([both.kind, both.status, both.code]).toEqual(["HTTP", 400, 190]);
+    expect(mock.requests).toHaveLength(2);
+    // a reply that is not what debug_token answers: one call only
+    mock.requests.length = 0;
+    mock.on("GET /debug_token", { json: { nothing: true } });
+    expect((await failure(client().grantedWabas(new Secret(TOKEN), APP_ID, new Secret(APP_SECRET)))).kind).toBe("SCHEMA");
+    expect(mock.requests).toHaveLength(1);
+  });
+
   it("phoneNumbers / phoneInfo: bearer token, the fields asked, malformed items skipped", async () => {
     mock.on(`GET /${WABA}/phone_numbers`, {
       json: {

@@ -479,6 +479,60 @@ describe("the link server", () => {
     expectCleanLogs(r);
   });
 
+  it("debug_token refused with the app token: the token is asked about itself, and that list is enforced", async () => {
+    const lists = { data: { is_valid: true, granular_scopes: [{ scope: "whatsapp_business_management", target_ids: [WABA] }] } };
+    mock.on("GET /debug_token", (q) =>
+      q.headers.authorization === `Bearer ${ACCESS_TOKEN}` ? { json: lists } : { status: 400, json: { error: { message: "Invalid OAuth access token - Cannot parse access token", code: 190 } } },
+    );
+    const r = await start();
+    const other = await r.finish({ code: CODE, waba_id: OTHER_WABA, phone_number_id: PHONE_ID });
+    expect(other.status).toBe(400);
+    expect(JSON.parse(other.body).message).toMatch(/허가 목록에 없습니다/u);
+    expect(await connectedEvents()).toEqual([]);
+    const ok = await r.finish({ code: CODE, waba_id: WABA, phone_number_id: PHONE_ID });
+    expect(ok.status).toBe(200);
+    expect(await r.run).toBe(0);
+    expect(mock.requests.filter((q) => q.path === "/debug_token").map((q) => q.headers.authorization)).toEqual([
+      `Bearer ${APP_ID}|${APP_SECRET}`,
+      `Bearer ${ACCESS_TOKEN}`,
+      `Bearer ${APP_ID}|${APP_SECRET}`,
+      `Bearer ${ACCESS_TOKEN}`,
+    ]);
+    expect(r.logs.some((l) => /granted=unverified/u.test(l))).toBe(false);
+    expectCleanLogs(r);
+  });
+
+  it("debug_token refused both ways: the screen's account is taken unchecked and the log says so; without a chosen account it stops (502)", async () => {
+    mock.on("GET /debug_token", { status: 400, json: { error: { message: "Invalid OAuth access token", code: 190 } } });
+    const r = await start();
+    const noChoice = await r.finish({ code: CODE });
+    expect(noChoice.status).toBe(502);
+    expect(JSON.parse(noChoice.body).message).toMatch(/허가된 WhatsApp 계정을 확인하지 못했습니다/u);
+    expect(await connectedEvents()).toEqual([]);
+    const ok = await r.finish({ code: CODE, waba_id: WABA, phone_number_id: PHONE_ID });
+    expect(ok.status).toBe(200);
+    expect(await r.run).toBe(0);
+    expect(r.result()).toContain(`WA_WABA_ID=${WABA}\n`);
+    expect(r.logs.some((l) => /finish 200 step=done .* granted=unverified/u.test(l))).toBe(true);
+    expectCleanLogs(r);
+  });
+
+  it("a list that was read is enforced even when empty; an invalid token or no reply never skips the check", async () => {
+    const r = await start({ timeoutMs: 60_000 });
+    mock.on("GET /debug_token", { json: { data: { is_valid: true, granular_scopes: [] } } });
+    const empty = await r.finish({ code: CODE, waba_id: WABA, phone_number_id: PHONE_ID });
+    expect(empty.status).toBe(400);
+    expect(JSON.parse(empty.body).message).toMatch(/허가 목록에 없습니다/u);
+    mock.on("GET /debug_token", { json: { data: { is_valid: false } } });
+    const invalid = await r.finish({ code: CODE, waba_id: WABA, phone_number_id: PHONE_ID });
+    expect(invalid.status).toBe(502);
+    expect(JSON.parse(invalid.body).message).toMatch(/허가된 WhatsApp 계정을 확인하지 못했습니다/u);
+    expect(await connectedEvents()).toEqual([]);
+    expect(mock.requests.some((q) => q.path.endsWith("/phone_numbers"))).toBe(false);
+    r.abort.abort();
+    expect(await r.run).toBe(3);
+  });
+
   it("the chosen account must be granted and the number listed (400); with several, the session's choice decides", async () => {
     mock.on("GET /debug_token", { json: { data: { is_valid: true, granular_scopes: [{ scope: "whatsapp_business_management", target_ids: [WABA, OTHER_WABA] }] } } });
     mock.on(`GET /${WABA}/phone_numbers`, {
