@@ -1,0 +1,30 @@
+{
+  "name": "crm-agent-monorepo",
+  "private": true,
+  "description": "CRM agent for auto-auction vehicle sourcing - TypeScript implementation, the standard since PRD v1.4 (Q21).",
+  "type": "module",
+  "workspaces": [
+    "packages/contracts",
+    "packages/encoding",
+    "packages/agent"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -b packages/contracts packages/encoding packages/agent",
+    "typecheck": "tsc -b packages/contracts packages/encoding packages/agent --noEmit false && tsc -p packages/agent/browser",
+    "test": "vitest run",
+    "schemas": "node packages/contracts/dist/export-schemas.js packages/contracts/schemas",
+    "graph-schema": "node packages/agent/dist/graph/export-schema.js .",
+    "trial-page": "node packages/agent/scripts/build-trial-page.mjs"
+  },
+  "devDependencies": {
+    "@firebase/app": "0.16.3",
+    "@firebase/auth": "1.13.7",
+    "@types/node": "22.20.5",
+    "esbuild": "0.28.1",
+    "typescript": "7.0.2",
+    "vitest": "5.0.3"
+  }
+}

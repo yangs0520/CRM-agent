@@ -1,0 +1,405 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "release_id": {
+      "type": "string"
+    },
+    "published_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+    },
+    "publisher": {
+      "type": "string"
+    },
+    "codebook": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "layout_sha256": {
+          "type": "string"
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "file": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "sha256"
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "layout_sha256",
+        "space_id",
+        "file"
+      ]
+    },
+    "encoder": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^enc-\\d+\\.\\d+\\.\\d+$"
+        },
+        "image": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "image"
+      ]
+    },
+    "embedder": {
+      "type": "object",
+      "properties": {
+        "model_id": {
+          "type": "string"
+        },
+        "files": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "sha256"
+            ]
+          }
+        },
+        "image": {
+          "type": "string"
+        },
+        "package": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "language": {
+              "type": "string",
+              "enum": [
+                "python",
+                "typescript"
+              ]
+            },
+            "version": {
+              "type": "string"
+            },
+            "lockfile_sha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "language",
+            "version",
+            "lockfile_sha256"
+          ]
+        },
+        "runtime": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        },
+        "tokenizer": {
+          "type": "object",
+          "properties": {
+            "library": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            },
+            "max_length": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "truncation": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "library",
+            "version",
+            "max_length",
+            "truncation"
+          ]
+        },
+        "host": {
+          "type": "object",
+          "properties": {
+            "machine_family": {
+              "type": "string"
+            },
+            "cpu_isa": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "machine_family",
+            "cpu_isa"
+          ]
+        },
+        "text_normalization": {
+          "type": "string",
+          "enum": [
+            "none",
+            "NFC"
+          ]
+        },
+        "prefix": {
+          "type": "object",
+          "properties": {
+            "document": {
+              "type": "string",
+              "const": ""
+            },
+            "query": {
+              "type": "string",
+              "const": "query: "
+            }
+          },
+          "required": [
+            "document",
+            "query"
+          ]
+        },
+        "pooling": {
+          "type": "object",
+          "properties": {
+            "where": {
+              "type": "string",
+              "enum": [
+                "onnx_graph",
+                "code"
+              ]
+            },
+            "output": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "cls"
+            }
+          },
+          "required": [
+            "where",
+            "output",
+            "kind"
+          ]
+        },
+        "projection": {
+          "type": "object",
+          "properties": {
+            "mrl_dim": {
+              "type": "number",
+              "const": 256
+            },
+            "then": {
+              "type": "string",
+              "const": "l2"
+            }
+          },
+          "required": [
+            "mrl_dim",
+            "then"
+          ]
+        },
+        "inference_mode": {
+          "type": "object",
+          "properties": {
+            "document": {
+              "type": "object",
+              "properties": {
+                "batch_size": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "padding": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "batch_size",
+                "padding"
+              ]
+            },
+            "query": {
+              "type": "object",
+              "properties": {
+                "batch_size": {
+                  "type": "number",
+                  "const": 1
+                },
+                "padding": {
+                  "type": "boolean",
+                  "const": false
+                }
+              },
+              "required": [
+                "batch_size",
+                "padding"
+              ]
+            }
+          },
+          "required": [
+            "document",
+            "query"
+          ]
+        }
+      },
+      "required": [
+        "model_id",
+        "files",
+        "image",
+        "package",
+        "runtime",
+        "tokenizer",
+        "host",
+        "text_normalization",
+        "prefix",
+        "pooling",
+        "projection",
+        "inference_mode"
+      ]
+    },
+    "embedder_fingerprint": {
+      "type": "string"
+    },
+    "golden_set": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "sentences": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "startup_sample": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "periodic_hours": {
+          "type": "number"
+        },
+        "min_cosine": {
+          "type": "number"
+        },
+        "cache": {
+          "type": "string",
+          "const": "bypass"
+        },
+        "document_batches": {
+          "minItems": 2,
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "required": [
+        "id",
+        "sha256",
+        "sentences",
+        "startup_sample",
+        "periodic_hours",
+        "min_cosine",
+        "cache",
+        "document_batches"
+      ]
+    },
+    "routing": {
+      "type": "object",
+      "properties": {
+        "routing_key": {
+          "type": "string"
+        },
+        "space_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "routing_key",
+        "space_id"
+      ]
+    },
+    "observe_only": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "signature": {
+      "type": "object",
+      "properties": {
+        "alg": {
+          "type": "string"
+        },
+        "key_id": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "alg",
+        "key_id",
+        "value"
+      ]
+    }
+  },
+  "required": [
+    "release_id",
+    "published_at",
+    "publisher",
+    "codebook",
+    "encoder",
+    "embedder",
+    "embedder_fingerprint",
+    "golden_set",
+    "routing",
+    "observe_only",
+    "signature"
+  ]
+}

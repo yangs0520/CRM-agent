@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "string"
+    },
+    "layout_sha256": {
+      "type": "string"
+    },
+    "space_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "layout_sha256",
+    "space_id"
+  ]
+}

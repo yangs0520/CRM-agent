@@ -1,0 +1,98 @@
+{
+  "_note": "Made-up data for UI mockups only. Names, numbers, cars, prices and IDs are fictional; no real customer, auction lot or vehicle. 내부 매입 검토용 — 외부 공유 금지.",
+  "now": "2026-10-12T14:17:00+09:00",
+  "summary": { "customers": 6, "unhandled": 5, "windowsOpen": 4, "approvalsWaiting": 2, "dealsOpen": 7, "dealsDone": 1 },
+  "customers": [
+    { "id": "C-0001", "name": "Aziz", "country": "KG", "countryKo": "키르기스스탄", "languages": ["en", "ru"], "phone": "+000 000 0101", "since": "2026-10-03", "owner": "G9 김", "consent": ["수신 동의", "광고 동의"], "window": { "open": true, "hoursLeft": 23 }, "counts": { "in": 42, "out": 18, "inquiries": 3, "proposals": 5 }, "currentDeal": "D-0012", "note": "봉고3 거래(D-0005) 서류 전송 끝 — 다시 살 가능성 높은 고객" },
+    { "id": "C-0002", "name": "Omar", "country": "JO", "countryKo": "요르단", "languages": ["en", "ar"], "phone": "+000 000 0102", "since": "2026-10-08", "owner": "G9 김", "consent": ["수신 동의"], "window": { "open": true, "hoursLeft": 21 }, "counts": { "in": 15, "out": 6, "inquiries": 2, "proposals": 1 }, "currentDeal": "D-0011", "note": "두 대 같은 연식 · 같은 색 원함" },
+    { "id": "C-0003", "name": "Dmitri", "country": "KZ", "countryKo": "카자흐스탄", "languages": ["ru"], "phone": "+000 000 0103", "since": "2026-09-21", "owner": "G9 이", "consent": ["수신 동의", "광고 동의"], "window": { "open": false }, "counts": { "in": 64, "out": 30, "inquiries": 4, "proposals": 7 }, "currentDeal": "D-0009", "note": "선적 예약 회신 대기" },
+    { "id": "C-0004", "name": "Samuel", "country": "GH", "countryKo": "가나", "languages": ["en"], "phone": "+000 000 0104", "since": "2026-09-30", "owner": "G9 이", "consent": ["수신 동의"], "window": { "open": true, "hoursLeft": 18 }, "counts": { "in": 38, "out": 21, "inquiries": 3, "proposals": 4 }, "currentDeal": "D-0007", "note": "CIF Tema — 운임 포함 견적만" },
+    { "id": "C-0005", "name": "Bakhyt", "country": "UZ", "countryKo": "우즈베키스탄", "languages": ["ru"], "phone": "+000 000 0105", "since": "2026-09-12", "owner": "G9 이", "consent": ["수신 동의"], "window": { "open": false }, "counts": { "in": 51, "out": 27, "inquiries": 2, "proposals": 3 }, "currentDeal": "D-0008", "note": "서류는 PDF 로만 받음" },
+    { "id": "C-0006", "name": "Hassan", "country": "AE", "countryKo": "UAE", "languages": ["en", "ar"], "phone": "+000 000 0106", "since": "2026-10-10", "owner": "G9 김", "consent": ["수신 동의"], "window": { "open": true, "hoursLeft": 23 }, "counts": { "in": 9, "out": 4, "inquiries": 1, "proposals": 2 }, "currentDeal": "D-0010", "note": "9인승만" }
+  ],
+  "messageKinds": {
+    "in": "받은 메시지 (왼쪽)",
+    "crm": "CRM 발송 (오른쪽, 상태: sent · delivered · read)",
+    "phone_app": "담당자가 휴대폰 Business 앱으로 보낸 답장 (오른쪽, 상태 없음)",
+    "pending": "CRM 에서 쓴 글 — 승인 대기 (오른쪽, 점선)",
+    "system": "시스템 줄 (가운데): inquiry · search · approval · deal_stage",
+    "date": "날짜 띠"
+  },
+  "threads": {
+    "C-0001": [
+      { "kind": "date", "text": "10월 11일 (토)" },
+      { "kind": "in", "time": "15:29", "text": "Need Sorento diesel 2020+, budget 20k USD", "labels": ["inquiry.stock", "inquiry.price"], "state": "done" },
+      { "kind": "system", "type": "inquiry", "time": "15:30", "text": "문의 Q-2210 — 쏘렌토 · 디젤 · 2020년식 이상 · 예산 USD 20,000" },
+      { "kind": "system", "type": "search", "time": "15:31", "text": "경매 검색 — 검색 12 · 추천 3 · 제외 9" },
+      { "kind": "system", "type": "approval", "time": "15:58", "text": "발송 승인 — G9 박 · 3대" },
+      { "kind": "crm", "time": "16:02", "status": "read", "statusAt": "16:10", "card": { "title": "Here are 3 options for you", "cars": [
+        { "name": "Kia Sorento MQ4 2.2D", "year": 2021, "km": 52000, "price": "USD 18,400", "photos": 3 },
+        { "name": "Kia Sorento MQ4 2.2D", "year": 2020, "km": 61000, "price": "USD 17,200", "photos": 3 },
+        { "name": "Kia Sorento UM 2.2D", "year": 2020, "km": 74000, "price": "USD 15,900", "photos": 3 } ] } },
+      { "kind": "in", "time": "17:40", "text": "OK, I take the Sorento. Please send the contract.", "labels": ["doc.contract"], "state": "done" },
+      { "kind": "system", "type": "deal_stage", "time": "17:45", "text": "D-0012 → 계약 요청" },
+      { "kind": "date", "text": "오늘" },
+      { "kind": "phone_app", "time": "11:24", "file": "PI-2026-0012.pdf", "text": "PI attached. Please transfer the 30% deposit (USD 5,520) within 3 days." },
+      { "kind": "system", "type": "deal_stage", "time": "11:25", "text": "D-0012 → 견적 전송(PI) · USD 18,400" },
+      { "kind": "in", "time": "14:05", "image": "영수증 이미지", "text": "Payment sent today, please check the receipt", "labels": ["fund.transfer"], "state": "unhandled", "suggestion": { "deal": "D-0012", "to": 6, "text": "D-0012 → 송금(Fund Transfer). 금액 · 날짜 확인 뒤 [입금 확인]" } }
+    ],
+    "C-0002": [
+      { "kind": "date", "text": "오늘" },
+      { "kind": "crm", "time": "10:05", "status": "read", "statusAt": "10:31", "card": { "title": "2 units available — price in the next message", "cars": [
+        { "name": "Hyundai Porter 2 Super Cab", "year": 2020, "km": 88000, "price": "—", "photos": 4 },
+        { "name": "Hyundai Porter 2 Super Cab", "year": 2020, "km": 93000, "price": "—", "photos": 4 } ] } },
+      { "kind": "in", "time": "11:40", "text": "Can you send an engine video for both?", "labels": ["file.video"], "state": "unhandled" },
+      { "kind": "in", "time": "11:42", "text": "Price for 2 units Porter? FOB Incheon please", "labels": ["inquiry.price"], "state": "unhandled" }
+    ],
+    "C-0003": [
+      { "kind": "date", "text": "10월 8일 (수)" },
+      { "kind": "system", "type": "deal_stage", "time": "09:30", "text": "D-0009 → 선적 대기 · 인천항 반입" },
+      { "kind": "phone_app", "time": "09:40", "text": "Your Tucson is at Incheon port. The shipping date will be confirmed soon." },
+      { "kind": "date", "text": "10월 10일 (금)" },
+      { "kind": "in", "time": "18:20", "text": "Когда будет отгрузка?", "translation": "선적은 언제인가요?", "labels": ["other.unknown"], "state": "unhandled" }
+    ],
+    "C-0004": [
+      { "kind": "date", "text": "오늘" },
+      { "kind": "in", "time": "08:40", "text": "Also need a Hyundai Elantra 2021 or newer", "labels": ["inquiry.stock"], "state": "done" },
+      { "kind": "system", "type": "inquiry", "time": "08:41", "text": "문의 Q-2221 — 아반떼 · 2021년식 이상 (새 거래 D-0013)" },
+      { "kind": "in", "time": "09:15", "file": "PDF 1개", "text": "Balance paid. Proof attached.", "labels": ["fund.transfer"], "state": "unhandled", "suggestion": { "deal": "D-0007", "to": 9, "text": "D-0007 → 대금 완납. 잔금 USD 9,100 입금 확인 뒤 [완납 확인]" } }
+    ],
+    "C-0005": [
+      { "kind": "date", "text": "10월 9일 (목)" },
+      { "kind": "phone_app", "time": "11:05", "file": "수출신고필증.pdf", "text": "Export declaration attached." },
+      { "kind": "system", "type": "deal_stage", "time": "11:06", "text": "D-0008 → 서류 전송 · 수출신고필증" },
+      { "kind": "date", "text": "10월 10일 (금)" },
+      { "kind": "in", "time": "16:20", "text": "Please send the deregistration certificate", "labels": ["doc.deregistration"], "state": "done" }
+    ],
+    "C-0006": [
+      { "kind": "date", "text": "오늘" },
+      { "kind": "in", "time": "13:50", "text": "Send me the contract for the Carnival", "labels": ["doc.contract"], "state": "done" },
+      { "kind": "system", "type": "deal_stage", "time": "13:55", "text": "D-0010 → 계약 요청" }
+    ]
+  },
+  "stages": [
+    { "no": 1, "ko": "인쿼리", "en": "Inquiry", "group": "영업", "record": "auto" },
+    { "no": 2, "ko": "탐색", "en": "Searching", "group": "영업", "record": "auto" },
+    { "no": 3, "ko": "제시", "en": "Proposal [stock | price]", "group": "영업", "record": "auto", "sub": ["재고", "가격"] },
+    { "no": 4, "ko": "계약 요청", "en": "Contract Request", "group": "계약", "record": "staff" },
+    { "no": 5, "ko": "견적 전송", "en": "PI (Proforma Invoice)", "group": "계약", "record": "staff" },
+    { "no": 6, "ko": "송금", "en": "Fund Transfer", "group": "계약", "record": "suggested → staff" },
+    { "no": 7, "ko": "입금 확인", "en": "Confirm", "group": "계약", "record": "staff" },
+    { "no": 8, "ko": "계약 체결", "en": "Contract", "group": "계약", "record": "staff" },
+    { "no": 9, "ko": "대금 완납", "en": "Full payment", "group": "결제", "record": "suggested → staff" },
+    { "no": 10, "ko": "완납 확인", "en": "Confirm", "group": "결제", "record": "staff" },
+    { "no": 11, "ko": "계약 완료", "en": "Complete the contract", "group": "결제", "record": "staff" },
+    { "no": 12, "ko": "선적 대기", "en": "Awaiting shipment", "group": "출고 · 서류", "record": "staff" },
+    { "no": 13, "ko": "출고", "en": "Release", "group": "출고 · 서류", "record": "staff" },
+    { "no": 14, "ko": "서류", "en": "Documentation [Request | Transmitted]", "group": "출고 · 서류", "record": "suggested → staff", "sub": ["수출신고필증(수출 면장)", "말소증"] }
+  ],
+  "deals": [
+    { "id": "D-0013", "customer": "C-0004", "car": "아반떼 CN7 · 2021년식 이상", "stage": 1, "days": 0, "next": "탐색 (자동)", "money": null },
+    { "id": "D-0011", "customer": "C-0002", "car": "포터2 슈퍼캡 2020 · 2대", "stage": 3, "sub": { "재고": true, "가격": false }, "days": 0, "next": "가격 제시 (발송 승인)", "alert": "고객 질문 2건 미처리", "money": null },
+    { "id": "D-0010", "customer": "C-0006", "car": "카니발 KA4 2021 9인승 · 41,000 km", "stage": 4, "days": 0, "next": "PI 작성 · 전송", "money": { "offer": "USD 24,600", "terms": "FOB 인천", "pi": null, "received": "USD 0", "remaining": "USD 24,600" } },
+    { "id": "D-0012", "customer": "C-0001", "car": "쏘렌토 MQ4 2.2 디젤 2021 · 52,000 km", "stage": 6, "days": 0, "next": "입금 확인 — 계약금 USD 5,520", "alert": "송금 증빙 도착 14:05", "money": { "offer": "USD 18,400", "terms": "FOB 인천", "pi": "PI-2026-0012", "received": "USD 0", "remaining": "USD 18,400" } },
+    { "id": "D-0007", "customer": "C-0004", "car": "아반떼 CN7 2021 · 38,000 km", "stage": 9, "days": 3, "next": "완납 확인 — 잔금 USD 9,100", "alert": "잔금 증빙 도착 09:15", "money": { "offer": "USD 11,800", "terms": "CIF Tema", "pi": "PI-2026-0007", "received": "USD 2,700", "remaining": "USD 9,100" } },
+    { "id": "D-0009", "customer": "C-0003", "car": "투싼 NX4 2022 · 29,000 km", "stage": 12, "days": 4, "next": "출고 — 선적일 확정", "alert": "고객 문의 미처리 2일", "money": { "offer": "USD 21,300", "terms": "FOB 인천", "pi": "PI-2026-0009", "received": "USD 21,300", "remaining": "USD 0" } },
+    { "id": "D-0008", "customer": "C-0005", "car": "그랜드 스타렉스 2019 12인승", "stage": 14, "sub": { "요청": true, "수출신고필증 전송": true, "말소증 전송": false }, "days": 2, "next": "말소증 전송", "money": { "offer": "USD 15,200", "terms": "FOB 인천", "pi": "PI-2026-0008", "received": "USD 15,200", "remaining": "USD 0" } }
+  ]
+}

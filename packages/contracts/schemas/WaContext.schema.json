@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "from": {
+      "type": "string"
+    },
+    "from_user_id": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "forwarded": {
+      "type": "boolean"
+    },
+    "frequently_forwarded": {
+      "type": "boolean"
+    }
+  }
+}

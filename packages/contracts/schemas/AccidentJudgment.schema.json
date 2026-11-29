@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "evidence": {
+      "type": "string",
+      "enum": [
+        "detail",
+        "partial",
+        "coarse",
+        "none"
+      ]
+    },
+    "n_min": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "n_max": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "outer_min": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "outer_max": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "exch": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "frame": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "special": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "repaint_all": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "flood": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "judged": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "pos": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          },
+          "rank": {
+            "type": "string",
+            "enum": [
+              "1",
+              "2",
+              "A",
+              "B",
+              "C"
+            ]
+          },
+          "class": {
+            "type": "string",
+            "enum": [
+              "EXCH",
+              "SHEET",
+              "PAINT"
+            ]
+          },
+          "classes": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "EXCH",
+                "SHEET",
+                "PAINT"
+              ]
+            }
+          }
+        },
+        "required": [
+          "pos",
+          "part",
+          "rank",
+          "class"
+        ]
+      }
+    },
+    "noted": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "pos": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "REPLACED",
+              "WELD_CUT",
+              "SHEET_WELD",
+              "PAINT",
+              "REFIT",
+              "NEED_REPLACE",
+              "NEED_REPAIR",
+              "NEED_ADJUST",
+              "NEED_PAINT",
+              "CORROSION",
+              "DAMAGE",
+              "SCRATCH",
+              "DENT",
+              "GLASS_BREAK",
+              "GLASS_MARK"
+            ]
+          }
+        },
+        "required": [
+          "pos",
+          "part",
+          "type"
+        ]
+      }
+    },
+    "conflict": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "evidence",
+    "n_min",
+    "n_max",
+    "outer_min",
+    "outer_max",
+    "exch",
+    "frame",
+    "special",
+    "repaint_all",
+    "flood"
+  ]
+}

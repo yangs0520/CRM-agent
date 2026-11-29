@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "dim": {
+      "type": "number",
+      "const": 256
+    },
+    "dtype": {
+      "type": "string",
+      "const": "float32"
+    },
+    "encoding": {
+      "type": "string",
+      "const": "f32le-base64"
+    },
+    "data": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "dim",
+    "dtype",
+    "encoding",
+    "data"
+  ]
+}

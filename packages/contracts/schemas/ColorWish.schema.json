@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "group": {
+      "type": "string",
+      "enum": [
+        "CG_WHITE",
+        "CG_BLACK",
+        "CG_GRAYSILVER",
+        "CG_CHROMATIC"
+      ]
+    },
+    "need": {
+      "type": "string",
+      "enum": [
+        "must",
+        "prefer"
+      ]
+    },
+    "term": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "group",
+    "need",
+    "term"
+  ]
+}

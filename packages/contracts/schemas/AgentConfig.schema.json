@@ -1,0 +1,351 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "customer_k": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "k_min": {
+      "default": 2,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "k_max": {
+      "default": 8,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "seed": {
+      "default": 42,
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "recency_half_life_days": {
+      "default": 90,
+      "type": "number",
+      "minimum": 0
+    },
+    "inquiry_weight": {
+      "default": 1,
+      "type": "number"
+    },
+    "purchase_weight": {
+      "default": 2.5,
+      "type": "number"
+    },
+    "customer_block_weight": {
+      "default": 0.5,
+      "type": "number",
+      "minimum": 0
+    },
+    "weight_profile": {
+      "default": "search",
+      "type": "string",
+      "enum": [
+        "search",
+        "value",
+        "condition",
+        "buyer_text"
+      ]
+    },
+    "affinity_lambda": {
+      "default": 0.5,
+      "type": "number"
+    },
+    "profile_blend": {
+      "default": 0.3,
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "group_pref_lambda": {
+      "default": 0.3,
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "search_k_factor": {
+      "default": 3,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "broadcast_to_cluster": {
+      "default": true,
+      "type": "boolean"
+    },
+    "broadcast_min_similarity": {
+      "default": 0.5,
+      "type": "number"
+    },
+    "max_broadcast_recipients": {
+      "default": 20,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "channels": {
+      "default": [
+        "whatsapp",
+        "messenger",
+        "instagram",
+        "webform"
+      ],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "channel_window_hours": {
+      "default": 24,
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "feedback_lr": {
+      "default": 0.2,
+      "type": "number"
+    },
+    "affinity_beta": {
+      "default": 0.3,
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "recluster_new_lot_threshold": {
+      "default": 50,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "recluster_feedback_threshold": {
+      "default": 100,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "book_group_min_similarity": {
+      "default": 0.6,
+      "type": "number"
+    },
+    "book_group_min_blocks": {
+      "default": 2,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "book_group_max_blocks": {
+      "default": 20,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "book_representatives": {
+      "default": 3,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "book_max_q_blocks": {
+      "default": 1000,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "budget_tolerance": {
+      "default": 0.1,
+      "type": "number"
+    },
+    "year_tolerance": {
+      "default": 1,
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "mileage_tolerance": {
+      "default": 0.15,
+      "type": "number"
+    },
+    "top_vehicles": {
+      "default": 10,
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "dispatch_relaxed": {
+      "default": false,
+      "type": "boolean"
+    },
+    "auction_close_fallback_kst": {
+      "default": "18:00",
+      "type": "string",
+      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+    },
+    "score_thresholds": {
+      "default": {
+        "default": {
+          "abs": null,
+          "rel": 0.55
+        },
+        "by_fingerprint": {
+          "sha256:f99f9d35a2527db82d40fedfc87657c2fa3e5df981f3fef6e87df0752de47a76": {
+            "abs": 0.4,
+            "rel": 0.55
+          }
+        }
+      },
+      "type": "object",
+      "properties": {
+        "default": {
+          "type": "object",
+          "properties": {
+            "abs": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rel": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "abs",
+            "rel"
+          ]
+        },
+        "by_fingerprint": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "abs": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "rel": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "required": [
+              "abs",
+              "rel"
+            ]
+          }
+        }
+      },
+      "required": [
+        "default",
+        "by_fingerprint"
+      ]
+    },
+    "offer_markup": {
+      "default": 1.25,
+      "type": "number",
+      "minimum": 1,
+      "maximum": 3
+    },
+    "offer_price_round": {
+      "default": {
+        "KRW": 10000
+      },
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      }
+    },
+    "quote_price_round": {
+      "default": {
+        "USD": 10,
+        "EUR": 10
+      },
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      }
+    },
+    "currency": {
+      "default": "KRW",
+      "type": "string"
+    },
+    "fx_rates": {
+      "default": {
+        "KRW": 1,
+        "USD": 1350,
+        "EUR": 1480,
+        "JPY": 9,
+        "AED": 367,
+        "RUB": 14,
+        "CNY": 190
+      },
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      }
+    },
+    "use_llm": {
+      "default": false,
+      "type": "boolean"
+    },
+    "llm_model": {
+      "default": "claude-opus-5-5",
+      "type": "string"
+    },
+    "llm_api_key_env": {
+      "default": "ANTHROPIC_API_KEY",
+      "type": "string"
+    },
+    "llm_api_key_sha256": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

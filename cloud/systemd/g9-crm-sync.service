@@ -1,0 +1,57 @@
+[Unit]
+Description=G9 CRM bucket bridge for the Apps Script screen (and the AAA search over MQ)
+After=network-online.target postgresql.service postgresql@16-main.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=g9crm
+Group=g9crm
+EnvironmentFile=/etc/g9-crm/crm.env
+# kept across setup runs (setup rewrites crm.env): ERP_DRIVE_FOLDER (`sudo g9crm erp drive` — the ERP day-close ledger
+# read from Google Drive), TG_SEND_ENABLED (`sudo g9crm tg send on|off` — Telegram drafts and approvals) and
+# STUDIO_CUSTOMER_PAGES (`sudo g9crm studio pages on|off` — the screen's photo page requests, off by default)
+EnvironmentFile=-/etc/g9-crm/erp.env
+# CRM_ERP_AUTO_STAGE (`sudo g9crm erp auto on|off`, kit 0.12.9 — no file = on): open deals follow their ERP documents
+EnvironmentFile=-/etc/g9-crm/erp-auto.env
+# CRM_AUTO_SEARCH (`sudo g9crm search auto on|off`, kit 0.12.10 — no file = on): new customer inquiries searched by themselves
+EnvironmentFile=-/etc/g9-crm/auto-search.env
+EnvironmentFile=-/etc/g9-crm/tg-send.env
+# CRM_SEND_DELAY_SECONDS (`sudo g9crm tg send delay <초>`, kit 0.12.11 — no file = 30): a Telegram approval's cancel window
+EnvironmentFile=-/etc/g9-crm/send-delay.env
+EnvironmentFile=-/etc/g9-crm/studio-pages.env
+EnvironmentFile=-/srv/g9-crm/.creds/db.env
+# MQ (CRM_AMQP_URL · CRM_AMQP_CA): live AAA search X2 → X3; without it the norm/ 시험 대역 (or none) answers
+EnvironmentFile=-/srv/g9-crm/.creds/mq.env
+# status for `sudo g9crm status` (MQ state · release · last reply · X5), rewritten every 10 s
+RuntimeDirectory=g9-crm-sync
+RuntimeDirectoryMode=0755
+Environment=CRM_MQ_STATUS_FILE=/run/g9-crm-sync/status.json
+WorkingDirectory=/srv/g9-crm/app
+ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js cloud-sync --interval 30
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+# hardening: read-only system, no home directories, no privilege gain; the database is reached over 127.0.0.1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

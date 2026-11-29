@@ -1,0 +1,363 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "release_id": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "lot_key": {
+            "type": "string"
+          },
+          "release_id": {
+            "type": "string"
+          },
+          "vector": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "dim": {
+                    "type": "number",
+                    "const": 576
+                  },
+                  "encoding": {
+                    "type": "string",
+                    "const": "f32le-base64"
+                  },
+                  "data": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "dim",
+                  "encoding",
+                  "data"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blocks_present": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "V",
+                "C",
+                "O",
+                "T",
+                "N",
+                "S"
+              ]
+            }
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "w": {
+                    "type": "string"
+                  },
+                  "d": {
+                    "type": "string"
+                  },
+                  "i": {
+                    "type": "string"
+                  },
+                  "c": {
+                    "type": "string"
+                  },
+                  "o": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "w",
+                  "d",
+                  "i",
+                  "c",
+                  "o"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "낙찰가",
+                      "실거래가",
+                      "거래 가격 없음"
+                    ]
+                  },
+                  "result": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "won_by_us": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "hammer_manwon": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "hope_manwon": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "transaction_manwon": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "transaction_kind": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "매입",
+                          "판매"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "start_price_manwon": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "estimate_manwon": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "listing_state": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "upcoming",
+                          "in_auction",
+                          "passed",
+                          "sold",
+                          "sold_negotiated",
+                          "cancelled",
+                          "withdrawn",
+                          "unknown"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "state_at": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "round_state": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "scheduled",
+                          "open",
+                          "closed"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "round_ends_at": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "status",
+                  "result",
+                  "won_by_us",
+                  "hammer_manwon",
+                  "hope_manwon",
+                  "transaction_manwon",
+                  "transaction_kind",
+                  "start_price_manwon",
+                  "estimate_manwon"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "listing": {
+            "type": "object",
+            "properties": {
+              "year": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "maker": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "generation": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "trim": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "fuel": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mileage_km": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "auction_house": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "lot_no": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "auction_date": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "starts_at": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "ends_at": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "year",
+              "maker",
+              "model",
+              "fuel",
+              "mileage_km",
+              "auction_house",
+              "lot_no",
+              "auction_date"
+            ]
+          }
+        },
+        "required": [
+          "lot_key",
+          "release_id",
+          "vector",
+          "blocks_present",
+          "path",
+          "price",
+          "listing"
+        ]
+      }
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "release_id",
+    "items",
+    "missing"
+  ]
+}

@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "낙찰가",
+        "실거래가",
+        "거래 가격 없음"
+      ]
+    },
+    "result": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "won_by_us": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "hammer_manwon": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "hope_manwon": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "transaction_manwon": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "transaction_kind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "매입",
+            "판매"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "start_price_manwon": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "estimate_manwon": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "listing_state": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "upcoming",
+            "in_auction",
+            "passed",
+            "sold",
+            "sold_negotiated",
+            "cancelled",
+            "withdrawn",
+            "unknown"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "round_state": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "scheduled",
+            "open",
+            "closed"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "round_ends_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "status",
+    "result",
+    "won_by_us",
+    "hammer_manwon",
+    "hope_manwon",
+    "transaction_manwon",
+    "transaction_kind",
+    "start_price_manwon",
+    "estimate_manwon"
+  ]
+}

@@ -1,0 +1,498 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "inquiry_id": {
+      "type": "string"
+    },
+    "customer_id": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+    },
+    "makes": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "models": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "year_min": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "year_max": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "budget_min": {
+      "default": null,
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "budget_max": {
+      "default": null,
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "currency": {
+      "default": "KRW",
+      "type": "string"
+    },
+    "mileage_max": {
+      "default": null,
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "fuels": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "transmissions": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "body_types": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "quantity": {
+      "default": 1,
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "destination_country": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "text": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source": {
+      "default": "manual",
+      "type": "string"
+    },
+    "status": {
+      "default": "new",
+      "type": "string",
+      "enum": [
+        "new",
+        "processed",
+        "closed"
+      ]
+    },
+    "colors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "group": {
+            "type": "string",
+            "enum": [
+              "CG_WHITE",
+              "CG_BLACK",
+              "CG_GRAYSILVER",
+              "CG_CHROMATIC"
+            ]
+          },
+          "need": {
+            "type": "string",
+            "enum": [
+              "must",
+              "prefer"
+            ]
+          },
+          "term": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "group",
+          "need",
+          "term"
+        ]
+      }
+    },
+    "colors_excluded": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "CG_WHITE",
+          "CG_BLACK",
+          "CG_GRAYSILVER",
+          "CG_CHROMATIC"
+        ]
+      }
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "any_of": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^OP_[A-Z0-9_]+$"
+            }
+          },
+          "need": {
+            "type": "string",
+            "enum": [
+              "must",
+              "prefer"
+            ]
+          },
+          "term": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "any_of",
+          "need",
+          "term"
+        ]
+      }
+    },
+    "seats": {
+      "type": "object",
+      "properties": {
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 45
+          }
+        },
+        "min": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 45
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 45
+        }
+      }
+    },
+    "accident": {
+      "type": "object",
+      "properties": {
+        "policy": {
+          "type": "string",
+          "enum": [
+            "any",
+            "no_judgment",
+            "paint_max",
+            "frame_accident",
+            "frame_clean",
+            "no_accident",
+            "no_paint",
+            "panels_max",
+            "exchange_max",
+            "legal_no_accident"
+          ]
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 14
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "le",
+            "lt"
+          ]
+        },
+        "strict": {
+          "type": "boolean"
+        },
+        "frame_clean": {
+          "type": "boolean"
+        },
+        "flood_free": {
+          "type": "boolean"
+        },
+        "term": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy",
+        "term"
+      ]
+    },
+    "models_unresolved": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "generations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "family": {
+            "type": "string"
+          },
+          "stems": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "codes": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "years": {
+            "default": null,
+            "anyOf": [
+              {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ],
+                "items": false,
+                "minItems": 2,
+                "maxItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "term": {
+            "type": "string"
+          },
+          "ambiguous": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "family",
+          "term"
+        ]
+      }
+    },
+    "generations_unresolved": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "generation_pref": {
+      "type": "string",
+      "enum": [
+        "newer",
+        "older"
+      ]
+    },
+    "intent": {
+      "type": "string",
+      "enum": [
+        "anything"
+      ]
+    },
+    "displacement_cc": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "first_registration": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}$"
+    },
+    "spec": {
+      "type": "object",
+      "properties": {
+        "maker": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "first_registration": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "year": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "km": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "color": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fuel": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cc": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transmission": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seats": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 45
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "tiers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "domestic",
+          "import"
+        ]
+      }
+    }
+  },
+  "required": [
+    "inquiry_id",
+    "customer_id",
+    "created_at"
+  ]
+}

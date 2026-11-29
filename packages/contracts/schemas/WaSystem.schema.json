@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    },
+    "wa_id": {
+      "type": "string"
+    },
+    "new_wa_id": {
+      "type": "string"
+    },
+    "customer": {
+      "type": "string"
+    },
+    "user_id": {
+      "type": "string"
+    },
+    "new_user_id": {
+      "type": "string"
+    },
+    "previous_user_id": {
+      "type": "string"
+    }
+  }
+}

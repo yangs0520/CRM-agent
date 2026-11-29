@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "any_of": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^OP_[A-Z0-9_]+$"
+      }
+    },
+    "need": {
+      "type": "string",
+      "enum": [
+        "must",
+        "prefer"
+      ]
+    },
+    "term": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "any_of",
+    "need",
+    "term"
+  ]
+}

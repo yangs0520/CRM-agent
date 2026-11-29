@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "file_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "file_unique_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "file_size": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "file_path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "file_id",
+    "file_unique_id"
+  ]
+}

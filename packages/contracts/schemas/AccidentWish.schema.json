@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "policy": {
+      "type": "string",
+      "enum": [
+        "any",
+        "no_judgment",
+        "paint_max",
+        "frame_accident",
+        "frame_clean",
+        "no_accident",
+        "no_paint",
+        "panels_max",
+        "exchange_max",
+        "legal_no_accident"
+      ]
+    },
+    "n": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 14
+    },
+    "op": {
+      "type": "string",
+      "enum": [
+        "le",
+        "lt"
+      ]
+    },
+    "strict": {
+      "type": "boolean"
+    },
+    "frame_clean": {
+      "type": "boolean"
+    },
+    "flood_free": {
+      "type": "boolean"
+    },
+    "term": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "policy",
+    "term"
+  ]
+}

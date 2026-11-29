@@ -1,0 +1,1970 @@
+#!/usr/bin/env bash
+# G9 CRM 명령 (g9-crm 가상 머신 안에서): sudo g9crm <명령>
+#   status                     서비스 · 버킷 · 승인자 · AAA 검색 · 웹 게시 인계 · STUDIO(웹 시안) · 메시지 단계 · WhatsApp ·
+#                              Telegram 웹훅 · 전용 주소(Google 로그인) · 연결 · 회사 계정 · ERP 접속 포인트 · ERP 원장(판매자 계좌 끝 4자리) · 정형 문구 ·
+#                              자격 증명 · 마지막 동기화
+#   log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage|kakao-webhook|caddy]   로그 실시간 보기
+#                              (Ctrl+C로 끝, 없으면 CRM 전부)
+#   restart                    켜져 있는 서비스 다시 시작
+#   cred status                자격 증명 있음/없음 (값은 표시하지 않음)
+#   cred set anthropic         회사 Claude API 키 입력(화면에 안 보임) → 키 지문 고정(crm llm-pin --save) → 메시지 단계
+#                              서비스(g9-crm-stage) 켬
+#   cred set wa-hook           WhatsApp 앱 시크릿 · 웹훅 확인 토큰(2개) → 웹훅 켬 — 계정 연결 전에는 '확인 전용'
+#   cred set wa                (수동 — 보통은 wa connect) 앱 시크릿 · 확인 토큰 · 전화번호 ID · WABA ID · 접근 토큰
+#                              → 웹훅 · 수신 서비스 켬 (발송은 꺼진 채 WA_SEND_ENABLED=false)
+#   cred set telegram          CRM 에 쓸 봇의 토큰(화면에 안 보임 — 경매 분석 알림 봇은 안 됨) → 저장하기 전에 그 봇
+#                              (@사용자 이름 · 표시 이름 · Business Mode · 웹훅)을 보여 주고 yes 를 받음 → 웹훅 비밀 값
+#                              새로 만듦 → Telegram 웹훅 · 수신 서비스 켬 → 웹훅 등록(tg webhook)
+#                              (받기만 — 발송은 꺼진 채 TG_SEND_ENABLED=false)
+#   cred set kakao             카카오톡 웹훅 비밀 값을 새로 만듦 → 카카오톡 웹훅(127.0.0.1:8795) 켬 → 보내는 쪽(상담톡 딜러사)에
+#                              넣을 웹훅 주소를 한 번 보여 줌 (받기만 — 발송 없음 · API 키 없음)
+#   cred set tg-user           회사 Telegram 계정 세션(MTProto — 연락처를 ERP 바이어와 잇기 · 승인한 메시지 발송): 먼저 설명 →
+#                              api_id · api_hash(화면에 안 보임) · 전화번호 → 로그인 코드(보통 Telegram 앱 · 아니면 SMS ·
+#                              이메일)(· 2단계 비밀번호) → 그 계정을 보여 주고 yes → (있던 세션은 이때 로그아웃) →
+#                              g9-crm-tg-user 켬 (발송은 꺼진 채 — 켜기: tg send on). 한 번에 하나만(cred clear tg-user 도)
+#   cred clear tg-user         g9-crm-tg-user 끔 → 세션 로그아웃(이 VM 의 세션만) → tg-user.env 지움 · Telegram 발송 끔
+#   cred set web               웹 플랫폼 함수 주소 · CRM_WEBHOOK_SECRET 입력(화면에 안 보임) → 관리 화면 '웹 시안'의
+#                              STUDIO 사진 페이지 승인(crmApproveDraft)을 이 값으로 — 관리 화면 다시 시작. 웹 게시 인계는
+#                              켜지 않음(web-posts on 으로 따로)
+#   cred set studio-key        STUDIO 승인키를 VM 에 보관(키트 0.12.11 — 소유자 결정 2026-10-26 ①): STUDIO 멤버 이메일 · 승인키
+#                              (화면에 안 보임, 두 번) → studio-key.env(root 0600) → g9-crm-studio 다시 시작. 전용 주소의
+#                              [사진 페이지 승인](승인자 · Google 로그인 30분 안 · 번호판 · VIN 라벨 확인)이 이 키로 배포 — 키가
+#                              한 번 거절되면 자동 승인을 모두 멈춤(다시 등록할 때까지). g9-crm-studio 만 읽음
+#   cred clear studio-key      studio-key.env 지움 → g9-crm-studio 다시 시작(전용 주소의 승인 멈춤 · 관리 화면 '웹 시안'은 그대로)
+#   cred import-mq             MQ 접속 정보 JSON 을 표준 입력으로 받아 저장(bootstrap 이 g9mq cred export crm 을 넘길 때만)
+#                              — /vector · /crm · /studio 주소, 저장 뒤 g9-crm-sync · g9-crm-studio · g9-crm-admin 다시 시작
+#   wa app <앱 ID> <설정 ID>    Meta 개발자 앱 ID · Embedded Signup 설정 ID(공개 값) 저장
+#   wa connect                 1회용 연결 주소 → PC 브라우저에서 WhatsApp Business 앱 연결 → 계정 ID · 토큰 저장
+#                              → 앱 구독 → 웹훅 · 수신 서비스 다시 시작 (이때부터 24시간 안에 wa sync)
+#   wa status                  연결 · 앱 구독 · 동기화 · 마지막 웹훅 + Meta 확인(번호 끝 4자리 · 플랫폼 · 구독 앱)
+#   wa subscribe               앱 구독(subscribed_apps) 다시
+#   wa sync [contacts|history|both]   연락처 → 이력 동기화 요청(연결 뒤 24시간 안 · 웹훅이 온 뒤 · 각 한 번)
+#   tg webhook [--force]       Telegram 에 웹훅 등록(setWebhook <공개 주소>/webhooks/telegram · 비밀 값 · Business 업데이트만)
+#                              — 다른 주소가 걸려 있으면 멈춤(다른 프로그램의 봇이 아닌지 확인한 뒤 --force)
+#   tg webhook off             웹훅 등록 지움(deleteWebhook — 대기 중인 업데이트는 그대로 둠)
+#   tg status                  봇 · 웹훅(대기 · 마지막 오류) · 연결한 회사 계정(사용자 ID) · 수신함 · 첨부 — '!!' 줄(키트
+#                              0.12.10): 발송 계정이 허용 · 연결된 회사 계정이 아님 · Business 봇이 받지 못한 보낸 메시지
+#                              · (0.12.11) 받지 못한 고객 대화 — 그리고 [수신 점검]: 고객 메시지가 안 들어오는 까닭을
+#                              차례대로 ✓ · !!(고치는 명령) · -(확인 못 함) 한 줄씩
+#   tg allow <사용자 ID>       연결한 회사 Telegram 계정 허용(ID 는 tg status 에 나옴) — 이때부터 그 계정의 1:1 대화를
+#                              기록(보류분 포함). ID 없이 tg allow 는 대기 중인 계정과 그 명령만 보여 줌(허용하지 않음)
+#   tg deny <사용자 ID>        그 계정 거절 — 보류분을 지우고 앞으로 오는 것도 기록하지 않음
+#   tg media-retry             받지 못한 첨부(실패)를 다시 받을 차례로 돌림 — tg-worker 가 곧 다시 받음
+#   tg user                    회사 Telegram 계정(MTProto): 연결 · 연락처(바이어와 맞은 것만 저장) · 발송 · 오류 — '!!' 줄은
+#                              tg status 와 같음(0.12.10)
+#   tg contacts                회사 계정 연락처 다시 읽기 요청 → 10초 뒤 tg user
+#   tg send [on|off]           화면에서 승인한(전용 주소 승인자의 [보내기] 포함) Telegram 메시지를 회사 계정으로 보내기 켬 · 끔
+#                              (tg-send.env) — 없으면 지금 상태
+#   tg send delay [<초>]       승인한 Telegram 메시지가 나가기 전 취소 창(키트 0.12.11 — 그동안 화면 · 관리 화면의 [보내기 취소]):
+#                              0 ~ 600초(send-delay.env, 없으면 30 · 0 = 곧바로) — 없으면 지금 값
+#   privacy                    회사 이름 · 연락 이메일 → 개인정보처리방침 <공개 주소>/privacy
+#   erp drive <폴더 URL 또는 ID>   ERP 마감 원장 폴더(Google Drive) 확인 → yes → 자동 읽기(30분마다 최신 마감 원장)
+#   erp drive [off]            지금 폴더와 공유 대상(뷰어) 주소 · off 는 자동 읽기 끔
+#   erp import [--force] [<JSON 경로>]   ERP 마감 원장 지금 불러오기(경로 없으면 Drive 폴더의 최신 파일 · --force 는 같은
+#                              파일이어도 다시)
+#   erp auto [on|off]          ERP 거래 단계 자동 이동(키트 0.12.9 — ERP 문서에 이어진 진행 거래를 ERP 사실대로 앞으로만,
+#                              하나만 맞는 문서는 자동 연결) 켬 · 끔(erp-auto.env) — 없으면 지금 상태. 기본은 켬, 끄면 제안만
+#   erp feed|ack|link|unlink|status …   ERP 접속 포인트 (docs/ERP_INTERFACE.md)
+#   search auto [on|off]       새 문의 자동 탐색(키트 0.12.10 — 고객 문의가 들어오면 그 조건으로 AAA 검색을 저절로 돌려 저장 →
+#                              대화 화면에 추천 차량, 고르고 [차량 제시] → 발송 승인 → 마킹 · 추적; 보내는 것은 없음) 켬 · 끔
+#                              (auto-search.env) — 없으면 지금 상태. 기본은 켬
+#   mq-check [--release R]     AAA 검색 MQ 왕복 시험 한 번(TLS · 로그인 · 응답 큐 · 최소 X2) → "worker 가 N ms 에 답함" / "worker 없음"
+#   x5-check ['<lot_key>' …]   X5 출품 조회 한 번(메타데이터 ID 토큰 → POST /x5/lots) — 키 없이는 시험 키(없음이 정상)
+#   web-posts [on|off]         웹 게시 인계(웹이 승인키로 공개한 WhatsApp 게시 → CRM 발송 승인 대기열; 발송은 꺼진 채) 켬 ·
+#                              끔 — 없으면 지금 상태. 기본은 꺼짐(cred set web 만으로는 켜지지 않음), 설치를 다시 해도 그대로
+#   web-approval [crm|web-key] 웹 게시 인계의 승인 방식 보기 · 바꾸기 (crm = 사람이 CRM 에서 승인, 기본 ·
+#                              web-key = 웹 승인키 승인을 발송 승인으로 봄, 수신 동의는 다시 확인)
+#   web-sync                   웹 게시 인계 한 번(게시 받아 오기 → 발송 계획 → 결과 알리기) — 건수만 출력
+#   studio                     웹 시안 목록(요청 번호 · 상태 · 사유 · 사진 폴더/재고번호 · 미리보기/운영 주소) — DB 만 읽음
+#   studio pages [on|off]      고객 사진 페이지(화면의 [사진 페이지 요청] · 관리 화면의 고객 시안 승인) 켬 · 끔
+#                              (studio-pages.env) — 없으면 지금 상태. 기본은 꺼짐: STUDIO 0.3.0 · 웹 설치 키트 0.1.10 ·
+#                              수집기 v7.12.18 설치 전에는 공개 홍보 사이트에 배포(덮어쓰기 · 자동 게시) — on 은 확인할 것을
+#                              보여 주고 yes 를 받음. 사진 정보 · 썸네일은 꺼져 있어도 됨
+#   studio pages keep [<일수>]  고객 페이지 삭제: 거래가 끝나고(완료 · 취소, 진행 중인 거래 없음) 며칠 뒤 지울지(1~365,
+#                              기본 15 — studio-pages.env STUDIO_PAGE_KEEP_DAYS) — 없으면 지금 값. g9-crm-studio 가 지움
+#   studio pages link [on|off]  배포 뒤 링크 초안(키트 0.12.11): 고객 사진 페이지가 배포되면 VM 이 그 고객의 T11 [링크 보내기]
+#                              초안을 저절로 발송 승인에 올림(관문 그대로 · 페이지마다 한 번 — 보내지는 않음) 켬 · 끔
+#                              (studio-pages.env CRM_AUTO_LINK) — 없으면 지금 상태. 기본은 켬
+#   studio-sync                웹 시안 한 번(MQ /studio 연결 · crm.studio 에 쌓인 알림 받기 · 못 보낸 요청 다시 보내기) — 건수만
+#                              (요청: 화면의 [사진 페이지 요청] 또는 관리 화면 '웹 시안' · 승인: 관리 화면 '웹 시안'에서만 —
+#                              승인키는 웹 함수로 한 번만 가고 MQ · 파일 · 로그에 남지 않음)
+#   stages                     메시지 단계(키트 0.12.6 — Claude Opus 5.5 · 낮은 노력이 대화 메시지마다 거래 단계 1~13 을
+#                              읽음, 제안만 — 거래는 움직이지 않음): 켜짐 · 오늘 실시간 호출 수 / 상한(일괄로 받은 수 따로) ·
+#                              담당자 수정 · 기다림 · 실패 · 진행 중인 일괄(번호)
+#   stages on|off              새 메시지 읽기 켬 · 끔(stage.env CRM_STAGE_CLASSIFY — 없으면 켜짐) — 끄면 이미 보낸 일괄은 그대로 받아 옴
+#   stages max [<건수>]        하루(KST) 실시간 호출 상한(stage.env CRM_STAGE_DAILY_MAX — 기본 1,500, 0 = 상한 없음; Claude 가
+#                              답했지만 단계를 주지 못한 호출도 셈 — 비용이 듦) — 없으면 지금 값
+#   stages backfill [<일수>]   지난 메시지(기본 90일, 최대 10,000건 — 최근 48시간은 실시간 읽기 몫)를 Message Batches(반값)로 한
+#                              번에: 건수 · 어림 비용을 보여 주고 yes 를 받음 — 결과는 g9-crm-stage 가 5분마다 확인해 받아 옴(보통
+#                              1시간 안, 최대 24시간). Anthropic 이 24시간 내내 모르는 일괄(404 — 다른 작업 공간의 키?)이나 29일
+#                              지난 일괄은 실패로 닫고 메시지를 돌려놓음
+#   stages cancel <일괄>       보낸 일괄(번호는 sudo g9crm stages 에 나옴)을 그만둠: Anthropic 에서 아직 처리 중이면 취소(이미
+#                              처리된 요청은 비용이 듦) · 결과는 받지 않음 · 그 메시지는 다음 backfill 로 — yes 를 받음.
+#                              Anthropic 이 키를 받지 않거나(401 · 403) 닿지 않으면 아무것도 닫지 않음 · 모르는 일괄(404 — 다른
+#                              작업 공간의 키?)은 24시간이 지나야 닫음
+#   stages export [<일수>] [--manual-only]   분류 학습 자료 JSONL(가린 글 · 가명 번호 — 고객 이름 · 번호 · CRM 번호 없음)을
+#                              $CRM_ROOT/exports/ 에 root 0600 으로(기본 365일 · --manual-only: 담당자가 고친 것만)
+#   templates [list [--all]]   정형 문구(키트 0.12.0): 사용 중 · 승인 대기 유형과 판, ko · en 문구, 변수 — 승인하기 전에 읽음
+#                              (--all: 지난 판도)
+#   templates seed             v1 초안(T01~T11)을 승인 대기로 넣기 — 없는 유형만(설치가 자동으로 함)
+#   templates approve <Txx|all>  승인하는 사람 이름을 묻고 → 승인 대기 → 사용 중(그 유형의 이전 판은 지난 판) ·
+#                              사용 중지한 유형은 approve <Txx> 로 다시 씀(all 에는 들지 않음)
+#   templates retire <Txx>     그 유형을 그만 씀(이름을 물음) — approve <Txx> 로 다시 쓸 때까지, 이미 만든 초안의 문구는 그대로
+#   web                        전용 주소(키트 0.12.7 — https://g9-crm.web.app · Google 로그인): 켜짐 · 웹 API(이 VM :8794) 응답 ·
+#                              인터넷 쪽 주소의 응답(Hosting → Cloud Run → 이 VM — 로그인 전 401 이 정상) · 계정 목록
+#   web user list              전용 주소 계정(설치 승인자 APPROVERS 는 표 없이 승인자) · 역할 · 켜짐
+#   web user add <Google 이메일> <approver|staff|viewer>   계정 더하기 · 역할 바꾸기 · 다시 켜기(다음 요청부터) — 승인자 = 모든
+#                              요청 · 직원(staff) = 발송 승인 · 반려 빼고 모두 · 보기 전용(viewer) = 요청 없음
+#   web user off <Google 이메일>  끄기(다음 요청부터 전용 주소에 못 들어옴 — Apps Script 화면은 버킷 권한, bootstrap 의 APPROVERS)
+#   sync                       버킷 동기화 한 번(요청 처리 → 상태 파일 올리기) — 서비스와 겹쳐도 요청은 한 번만 적용
+#   migrate                    DB 마이그레이션
+#   version                    키트 · CRM 버전
+#
+# 관리 화면은 VM 안(127.0.0.1:8765)에서만 열립니다. gcloud 가 깔린 PC 에서:
+#   gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765
+#   → 그 PC 의 브라우저 http://localhost:8765 (Cloud Shell '웹 미리보기'는 안 됨 — 관리 화면이 다른 주소 이름을 거절)
+set -euo pipefail
+CRM_ROOT="${CRM_ROOT:-/srv/g9-crm}"
+ETC_DIR="${ETC_DIR:-/etc/g9-crm}"
+NODE_PREFIX="${NODE_PREFIX:-/opt}"
+RUN_AS="${RUN_AS:-g9crm}"
+# The one-off commands that hold the company Telegram account's session or its api hash in their environment
+# (tg-user-login · tg-user-whoami · tg-user-logout) run as their own system account, made by setup_crm_vm.sh (no home,
+# no login shell, no supplementary groups; it reads the code and node, nothing in .creds, no database) - never as
+# $RUN_AS: admin, sync and the workers run as g9crm and could read /proc/<pid>/environ of a process with their uid.
+TG_RUN_AS="${TG_RUN_AS:-g9crm-tg}"
+CREDS="$CRM_ROOT/.creds"
+CLI="$CRM_ROOT/app/packages/agent/dist/cli.js"
+UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user g9-crm-web-posts g9-crm-studio g9-crm-stage g9-crm-kakao-webhook"
+# `erp import <file>`: where the private copy for crm goes (tmpfs — the ledger never lands on the disk a second time)
+IMPORT_DIR="${IMPORT_DIR:-/run}"
+# `tg contacts`: seconds between the request and the status shown (the service looks every 5 s)
+TG_CONTACTS_WAIT="${TG_CONTACTS_WAIT:-10}"
+[[ "$TG_CONTACTS_WAIT" =~ ^[0-9]{1,3}$ ]] || TG_CONTACTS_WAIT=10
+# The VM setup's mark of a change of public address the Telegram webhook has not followed yet (setup_crm_vm.sh
+# TG_PREV_MARK — the setup registers again on every run while it is there): settled here too once `tg webhook`
+# registered the current address or `tg webhook off` removed the webhook.
+TG_PREV_MARK="$CRM_ROOT/.tg-webhook-prev"
+
+# Credential files (root 0600 in $CREDS) and who reads them — each process gets only what it needs:
+#   db.env            CRM_DATABASE_URL (role crm)                       admin · sync · workers · commands
+#   ingest-db.env     CRM_WA_INGEST_DATABASE_URL (role crm_wa_ingest)   WhatsApp webhook only (insert into crm_wa_inbox)
+#   wa-hook.env       WA_APP_SECRET · WA_WEBHOOK_VERIFY_TOKEN           WhatsApp webhook · wa connect
+#   wa-ids.env        WA_WABA_ID · WA_PHONE_NUMBER_ID                   WhatsApp webhook · wa-worker · wa commands
+#   wa-token.env      WA_ACCESS_TOKEN                                   wa subscribe · wa sync · wa status only
+#   tg-ingest-db.env  CRM_TG_INGEST_DATABASE_URL (role crm_tg_ingest)   Telegram webhook only (insert into crm_tg_inbox)
+#   tg-hook.env       TG_WEBHOOK_SECRET (64 hex, made by cred set)      Telegram webhook · tg webhook
+#   kakao-ingest-db.env CRM_KAKAO_INGEST_DATABASE_URL (role crm_kakao_ingest) KakaoTalk webhook only (insert into crm_kakao_inbox)
+#   kakao-hook.env    KAKAO_WEBHOOK_SECRET (64 hex, made by cred set)   KakaoTalk webhook
+#   tg-token.env      TG_BOT_TOKEN                                      tg-worker · tg webhook [off] · tg status only —
+#                                                                       never the webhook, never `status` (`cred set
+#                                                                       telegram` hands the typed token to tg-botinfo
+#                                                                       in that one run's environment, before saving)
+#   tg-user.env       TG_USER_API_ID · TG_USER_API_HASH · TG_USER_SESSION g9-crm-tg-user · tg-user-whoami · tg-user-logout
+#                                                                       only (those two as $TG_RUN_AS) — the session is the
+#                                                                       whole company Telegram account: never `status`,
+#                                                                       never a database command (`cred set tg-user` hands
+#                                                                       the typed id and hash to tg-user-login, as
+#                                                                       $TG_RUN_AS, in that one run's environment)
+#   .tg-user.lock     (empty)                                            held by cred set|clear tg-user while they run, and
+#                                                                       by the setup while it turns g9-crm-tg-user on or off
+#   mq.env            CRM_AMQP_URL(_CRM) · CRM_STUDIO_AMQP_URL · CA path  sync · studio · admin (web draft requests) · mq-check
+#   web.env           CRM_WEB_FUNCTIONS_URL · CRM_WEBHOOK_SECRET ·        g9-crm-web-posts · admin (crmApproveDraft) ·
+#                     CRM_WEB_POSTS_APPROVAL (crm | web-key) ·          studio (crmRemovePage - kit 0.12.4) · studio-sync ·
+#                     CRM_WEB_POSTS_HANDOFF (on | off - web-posts)      web-sync · web-approval · web-posts
+#   studio-key.env    STUDIO_APPROVER_EMAIL · STUDIO_APPROVAL_KEY_B64 ·   g9-crm-studio only (its own uid - DynamicUser): the
+#                     STUDIO_KEY_SET_AT (kit 0.12.11 - cred set          dedicated address's [사진 페이지 승인]; never sync (the
+#                     studio-key; the key base64, never shown)          web API), admin or a crm run; `status` reads only when
+#                                                                       it was set and the e-mail (shown masked)
+# Public, non-secret: $ETC_DIR/crm.env (CRM_WEBHOOK_MODE · CRM_PUBLIC_URL …) and $ETC_DIR/wa-app.env (WA_APP_ID · WA_ES_CONFIG_ID);
+# $ETC_DIR/erp.env (ERP_DRIVE_FOLDER — erp drive), $ETC_DIR/tg-send.env (TG_SEND_ENABLED — tg send),
+# $ETC_DIR/send-delay.env (CRM_SEND_DELAY_SECONDS — tg send delay, kit 0.12.11; sync and admin) and
+# $ETC_DIR/studio-pages.env (STUDIO_CUSTOMER_PAGES — studio pages; sync, admin and studio · STUDIO_PAGE_KEEP_DAYS —
+# studio pages keep; the studio service's deal-end removal · CRM_AUTO_LINK — studio pages link, kit 0.12.11; the bridge's
+# automatic T11 link drafts), which the setup keeps (it rewrites crm.env only): the units load them after crm.env.
+
+# KEY=VALUE lines into the environment, without shell expansion (the same files systemd reads).
+load_env() {
+  local f line k
+  for f in "$@"; do
+    [ -r "$f" ] || continue
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in ''|'#'*) continue ;; esac
+      k="${line%%=*}"
+      [[ "$k" =~ ^[A-Z_][A-Z0-9_]*$ ]] && export "$k=${line#*=}"
+    done < "$f"
+  done
+}
+
+# crm <args> as <user> with the given env files (each run in a subshell, so nothing leaks between runs); the lock of
+# cred set|clear tg-user (descriptor 9) is not handed on
+crm_as() {  # user file… -- args…
+  local user="$1" files=()
+  shift
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do files+=("$1"); shift; done
+  shift
+  ( load_env "${files[@]}"; exec runuser -u "$user" -- "$NODE_PREFIX/node/bin/node" "$CLI" "$@" 9>&- )
+}
+# crm as the service account: the database commands and everything else
+crm_with() { crm_as "$RUN_AS" "$@"; }
+# crm as the session account: tg-user-login, tg-user-whoami and tg-user-logout only (no database)
+crm_tg() { crm_as "$TG_RUN_AS" "$@"; }
+
+# A value that is safe in a systemd EnvironmentFile and in load_env: no spaces, quotes, backslashes or $.
+# Written with umask 077 next to the file (<file>.new), then renamed (root-owned 0600; chown only as root = always,
+# except the script tests). Every step is checked here - errexit does not hold inside a function called in a condition
+# (cred set tg-user does) -: on any failure (a full disk) <file>.new is removed, <file> is left as it was, and the return
+# code is 1.
+write_secret_env() {
+  local file="$1" kv; shift
+  if ! ( umask 077; : > "$file.new" ); then rm -f -- "$file.new"; return 1; fi
+  for kv in "$@"; do
+    printf '%s\n' "$kv" >> "$file.new" || { rm -f -- "$file.new"; return 1; }
+  done
+  chmod 600 "$file.new" || { rm -f -- "$file.new"; return 1; }
+  if [ "$(id -u)" -eq 0 ]; then chown root:root "$file.new" || { rm -f -- "$file.new"; return 1; }; fi
+  mv -f -- "$file.new" "$file" || { rm -f -- "$file.new"; return 1; }
+}
+
+# A value typed hidden, checked against <regex>; anything else (an empty input or end of input included) stops with
+# exit 2 and nothing saved. A last line without a newline still counts.
+ask() {  # ask <var> <prompt> <regex> <hint>
+  local __v
+  read -r -s -p "$2: " __v || true; echo
+  [[ "$__v" =~ $3 ]] || { echo "형식이 맞지 않습니다 ($4). 저장하지 않았습니다."; exit 2; }
+  printf -v "$1" '%s' "$__v"
+}
+
+# The same for a value that is no secret (an API id, a phone number): typed in plain view. Spaces, hyphens, dots and
+# brackets are dropped first (a phone number as people write it).
+ask_shown() {  # ask_shown <var> <prompt> <regex> <hint>
+  local __v
+  read -r -p "$2: " __v || true
+  __v="${__v//[ .()-]/}"
+  [[ "$__v" =~ $3 ]] || { echo "형식이 맞지 않습니다 ($4). 저장하지 않았습니다."; exit 2; }
+  printf -v "$1" '%s' "$__v"
+}
+
+have() { [ -s "$CREDS/$1.env" ] && echo 있음 || echo 없음; }
+
+# a non-secret setting from $ETC_DIR/crm.env (empty when missing)
+setting() { [ -r "$ETC_DIR/crm.env" ] || return 0; sed -n "s/^$1=//p" "$ETC_DIR/crm.env" | tail -n 1; }
+
+STATUS_FILE=/run/g9-crm-sync/status.json
+# The Telegram worker's status file (CRM_TG_STATUS_FILE in its unit, rewritten every pass): bot, webhook, connections,
+# inbox and attachment counts — no token, no customer data. `status` reads it instead of calling the Bot API, so it
+# never loads the bot token.
+TG_STATUS_FILE="${TG_STATUS_FILE:-/run/g9-crm-tg-worker/status.json}"
+# The studio service's status file (CRM_STUDIO_STATUS_FILE in its unit): MQ /studio state and the drafts by status - counts only
+STUDIO_STATUS_FILE="${STUDIO_STATUS_FILE:-/run/g9-crm-studio/status.json}"
+# The message stage service's status file (kit 0.12.6, CRM_STAGE_STATUS_FILE in its unit): counts and the last error class
+STAGE_STATUS_FILE="${STAGE_STATUS_FILE:-/run/g9-crm-stage/status.json}"
+kst() { local t; [ -n "${1:-}" ] && t="$(TZ=Asia/Seoul date -d "$1" '+%m-%d %H:%M:%S' 2>/dev/null)" && echo "$t" || echo "${2:-없음}"; }
+
+# [MQ 검색] from the sync service's status file (written every 10 s): connection, release, last reply, breaker, last error
+mq_status() {
+  MQ_ON=""
+  if [ ! -s "$CREDS/mq.env" ]; then echo "[MQ 검색] 접속 정보 없음 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하면 옮겨짐"; return 0; fi
+  MQ_ON=1
+  if [ ! -s "$STATUS_FILE" ] || [ -z "$(jq -r '.mq.state // empty' "$STATUS_FILE" 2>/dev/null || true)" ]; then
+    echo "[MQ 검색] 상태 파일 없음 — g9-crm-sync 가 꺼져 있거나 시작 중 (sudo g9crm restart · sudo g9crm mq-check)"; return 0
+  fi
+  jq -r '.mq | "[MQ 검색] \(.state) · \(.target)",
+    "  release \(.release.release_id // "?") (\(if .release.source == "control" then "AAA 알림" else "기본값 — AAA 알림 전" end)) · T: \(.t_label) · X5 \(if .x5 then "켜짐" else "꺼짐" end)",
+    "  보냄 \(.sent) · 답 \(.replies) · 시간 초과 \(.timeouts) · worker 없음 \(.no_route) · 형식 오류 \(.malformed) · 늦은 답 \(.late) · 재연결 \(.reconnects)"' "$STATUS_FILE" 2>/dev/null || true
+  echo "  마지막 답 $(kst "$(jq -r '.mq.last_reply_at // empty' "$STATUS_FILE" 2>/dev/null || true)") · 쉼(차단기) $(kst "$(jq -r '.mq.breaker_open_until // empty' "$STATUS_FILE" 2>/dev/null || true)" 아님) · 상태 기록 $(kst "$(jq -r '.written_at // empty' "$STATUS_FILE" 2>/dev/null || true)")"
+  # kit 0.12.12: an AAA before §8 (no 출품 상태, or 0 results before any answer with it) - dateless searches go to norm/
+  local nw; nw="$(jq -r '.mq.no_window_until // empty' "$STATUS_FILE" 2>/dev/null || true)"
+  [ -z "$nw" ] || echo "  출품 창: AAA 검색이 아직 지원하지 않음 — $(kst "$nw") 까지 날짜 없는 검색은 norm/ 으로 (AAA_SEARCH_CONTRACT §8)"
+  local e; e="$(jq -r '.mq.last_error // empty' "$STATUS_FILE" 2>/dev/null || true)"
+  [ -z "$e" ] || echo "  최근 오류: $e"
+}
+
+# [경매 회차] 경매 개시 · 종료 as AAA last announced them on vector.control (auction.round.*, PRD §3 D19)
+round_status() {
+  [ -n "$MQ_ON" ] && [ -s "$STATUS_FILE" ] || return 0
+  local n; n="$(jq -r '.mq.rounds // [] | length' "$STATUS_FILE" 2>/dev/null || echo 0)"
+  if [ "${n:-0}" = 0 ]; then echo "[경매 회차] AAA 알림 없음 — 경매일 · 시각으로 판단 (경매 종료를 모르면 18:00)"; return 0; fi
+  echo "[경매 회차] AAA 알림 (경매 개시 · 종료 — 예정은 개시 전까지, 유찰은 종료까지 제시)"
+  jq -r '.mq.rounds[] | [.source, (.round_label // .round_code), .auction_date, .state, .basis, (.starts_at // "-"), (.ends_at // "-"), .at] | @tsv' "$STATUS_FILE" 2>/dev/null |
+    while IFS=$'\t' read -r src label day state basis st en at; do
+      echo "  $src $label $day $state ($basis) · 개시 $(kst "${st#-}" '?') · 종료 $(kst "${en#-}" '?') · 알림 $(kst "$at")"
+    done
+}
+
+cred_status() {
+  printf '%-13s %s\n' db "$(have db)" ingest-db "$(have ingest-db)" anthropic "$(have anthropic)" \
+    wa-hook "$(have wa-hook)" wa-ids "$(have wa-ids)" wa-token "$(have wa-token)" \
+    tg-ingest-db "$(have tg-ingest-db)" tg-hook "$(have tg-hook)" tg-token "$(have tg-token)" tg-user "$(have tg-user)" \
+    kakao-ingest-db "$(have kakao-ingest-db)" kakao-hook "$(have kakao-hook)" \
+    mq "$(have mq)" web "$(have web)" studio-key "$(have studio-key)"
+}
+
+# one KEY's value from an env file we wrote (no shell expansion); empty when absent
+env_value() { [ -r "$1" ] && sed -n "s/^$2=//p" "$1" | head -1 || true; }
+
+# The dedicated screen (kit 0.12.7): crm.env CRM_WEB_PORT · CRM_WEB_PROJECT · CRM_WEB_SITE (bootstrap WEB_MODE=firebase) and
+# the web API's state in g9-crm-sync's status file (listening).
+web_status() {
+  local port project site up
+  port="$(setting CRM_WEB_PORT)"; project="$(setting CRM_WEB_PROJECT)"; site="$(setting CRM_WEB_SITE)"
+  if [ -z "$port" ]; then
+    echo "[전용 주소] 꺼짐 — 켜기: Cloud Shell 에서 WEB_MODE=firebase 를 붙여 bootstrap (https://g9-crm.web.app · Google 로그인)"
+    return 0
+  fi
+  up="$(jq -r '.web.listening // empty' "$STATUS_FILE" 2>/dev/null || true)"
+  echo "[전용 주소] 켬 — https://${site:-g9-crm}.web.app · 웹 API :$port $([ "$up" = true ] && echo 열림 || echo '닫힘(로그: sudo g9crm log sync)') · Firebase $project · 계정: sudo g9crm web user list"
+}
+web_check() {
+  local port site code
+  web_status
+  port="$(setting CRM_WEB_PORT)"; site="$(setting CRM_WEB_SITE)"
+  [ -n "$port" ] || return 0
+  # without a token both answer 401 before anything is read: here the VM's own listener, then the whole way round
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:$port/api/v1/me" 2>/dev/null || true)"
+  case "$code" in
+    401) echo "  이 VM 의 웹 API: 401(로그인 전 — 정상)" ;;
+    000|"") echo "  이 VM 의 웹 API: 응답 없음 — sudo g9crm restart · sudo g9crm log sync" ;;
+    *) echo "  이 VM 의 웹 API: $code — 401 이어야 합니다 (sudo g9crm log sync)" ;;
+  esac
+  if [ -n "$site" ]; then
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -H 'Content-Type: application/json' --data '{}' "https://$site.web.app/api/v1/me" 2>/dev/null || true)"
+    case "$code" in
+      401) echo "  https://$site.web.app/api/v1/me: 401(정상 — Hosting → Cloud Run g9-crm-api → 이 VM 까지 닿음)" ;;
+      502|503|504) echo "  https://$site.web.app/api/v1/me: $code — Cloud Run 중계가 이 VM 에 닿지 못함(방화벽 g9-crm-allow-web-run · Cloud Shell 에서 bash g9-crm-kit/cloud/web_firebase.sh)" ;;
+      000|"") echo "  https://$site.web.app: 응답 없음(이 VM 의 인터넷 · Cloud NAT 확인)" ;;
+      *) echo "  https://$site.web.app/api/v1/me: $code — 401 이어야 합니다(Cloud Shell 에서 bash g9-crm-kit/cloud/web_firebase.sh --check)" ;;
+    esac
+  fi
+  echo; crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- web-users list || true
+  echo "  Google 로그인 돌아오는 주소(OAuth 리디렉션 URI) 확인은 Cloud Shell 에서: bash g9-crm-kit/cloud/web_firebase.sh --check"
+}
+
+# [STUDIO] from the studio service's status file (MQ /studio state and the web drafts - STUDIO pages - by status, counts
+# only; rewritten every 30 s, so older than 10 minutes = the service stopped writing it). Strings from the file are
+# printed without control characters. The first line ends with the customer pages switch (studio pages - kit 0.12.0);
+# while it is off, a line says why and how it comes on (kit 0.12.3: the installs it waits for). Kit 0.12.5: the AAA
+# marks' counts when the file has them (cars waiting for the collector's answer, cars tracked, events received), and
+# why the service holds their sending (a publish the MQ VM refused - bootstrap.sh with the 0.12.5 kit).
+studio_status() {
+  local p
+  p=" · 고객 사진 페이지 $(studio_pages_label)"
+  studio_mq_status "$p"
+  if ! studio_pages_on; then
+    echo "  고객 사진 페이지 꺼짐 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 설치 전에는 공개 홍보 사이트를 덮어쓰고 자동 게시됨: 화면의 [사진 페이지 요청]은 사진 정보 · 썸네일까지만(요청은 VM 이 거절), 관리 화면에서 고객 시안은 승인 안 함 (설치 뒤 sudo g9crm studio pages on)"
+  else
+    echo "  고객 페이지: 고객 전용 주소(…/p/<번호>/) · 승인 때 번호판 · VIN 라벨 확인 · 거래 종료 + $(studio_keep_days)일 뒤 삭제 (sudo g9crm studio pages keep <일수>)"
+    if studio_link_on; then echo "  배포 뒤 링크 초안: 자동 — 배포되면 T11 [링크 보내기] 초안을 발송 승인에 올림 (끄기: sudo g9crm studio pages link off)"
+    else echo "  배포 뒤 링크 초안: 꺼짐 — [링크 보내기]로 만듦 (켜기: sudo g9crm studio pages link on)"; fi
+  fi
+  studio_key_status
+}
+# STUDIO 승인키 (kit 0.12.11 - cred set studio-key): 'STUDIO 승인키: 등록됨 (YYYY-MM-DD) | 없음 | 막힘 — 키가 맞지 않음', from
+# studio-key.env (when it was registered and the e-mail, masked - never the key) and the studio service's status file
+# (blocked: a bad-key or locked answer for this very registration; missing: the service could not read the file).
+studio_key_status() {
+  local at day email st sat who=""
+  if [ ! -s "$CREDS/studio-key.env" ]; then echo "  STUDIO 승인키: 없음 — 전용 주소 [사진 페이지 승인]에 씀 (sudo g9crm cred set studio-key)"; return 0; fi
+  at="$(env_value "$CREDS/studio-key.env" STUDIO_KEY_SET_AT)"; email="$(env_value "$CREDS/studio-key.env" STUDIO_APPROVER_EMAIL)"
+  email="${email//[^a-z0-9._%+@-]/}"
+  [[ "$email" == *@* ]] && who=" · ${email:0:2}***@${email#*@}"
+  day=""; [[ "$at" =~ ^[0-9]{9,12}$ ]] && day="$(TZ=Asia/Seoul date -d "@$at" +%Y-%m-%d 2>/dev/null || true)"
+  st="$(jq -r '.studio.approve_key.state // empty' "$STUDIO_STATUS_FILE" 2>/dev/null || true)"
+  sat="$(jq -r '.studio.approve_key.set_at // empty' "$STUDIO_STATUS_FILE" 2>/dev/null || true)"
+  if [ "$st" = blocked ] && [ "$sat" = "$at" ]; then
+    echo "  STUDIO 승인키: 막힘 — 키가 맞지 않음 (전용 주소의 자동 승인 멈춤 — sudo g9crm cred set studio-key 로 다시 등록)$who"
+  elif [ "$st" = missing ]; then
+    echo "  STUDIO 승인키: 등록됨 (${day:-?})$who — 그러나 g9-crm-studio 가 읽지 못함 (sudo g9crm log studio · sudo g9crm cred set studio-key)"
+  else
+    echo "  STUDIO 승인키: 등록됨 (${day:-?})$who — 전용 주소 [사진 페이지 승인]"
+  fi
+}
+studio_mq_status() {  # studio_mq_status <suffix of the [STUDIO] line>
+  local at t
+  if [ ! -s "$CREDS/mq.env" ]; then echo "[STUDIO] 꺼짐 — MQ 접속 정보 없음 (Cloud Shell 에서 bootstrap.sh 다시 실행 — MQ /studio 와 접속 정보를 옮김)$1"; return 0; fi
+  if [ ! -s "$STUDIO_STATUS_FILE" ]; then echo "[STUDIO] 상태 파일 없음 — g9-crm-studio 가 꺼져 있거나 시작 중 (sudo g9crm restart · sudo g9crm log studio)$1"; return 0; fi
+  at="$(jq -r '.written_at // empty' "$STUDIO_STATUS_FILE" 2>/dev/null || true)"
+  t="$(date -d "$at" +%s 2>/dev/null || true)"
+  if [ -z "$at" ] || ! [[ "$t" =~ ^[0-9]+$ ]]; then echo "[STUDIO] 상태 파일을 읽지 못했습니다 — sudo g9crm log studio$1"; return 0; fi
+  if [ "$(( $(date +%s) - t ))" -gt 600 ]; then echo "[STUDIO] 상태 파일이 오래됨($(kst "$at")) — g9-crm-studio 가 멈춤? (sudo g9crm log studio)$1"; return 0; fi
+  jq -r --arg pages "$1" '
+    def n: if type == "number" and . >= 0 then floor else 0 end;
+    def text($max): tostring | gsub("[[:cntrl:]]"; " ") | .[0:$max];
+    (.studio.mq // {}) as $m | (.studio.drafts // {}) as $d
+    | "[STUDIO] 웹 시안 MQ \($m.state // "?" | text(24)) · \($m.target // "?" | text(160)) · 받음 \($m.received | n) · 형식 오류 \($m.invalid | n) · 처리 오류 \($m.handler_errors | n) · 보냄 \($m.published | n)\($pages)",
+      "  요청 중 \(($d.requested | n) + ($d.started | n) + ($d.data_received | n)) · 승인 대기 \($d.ready | n) · 실패 \($d.failed | n) · 배포됨 \($d.released | n) · 승인 안 됨 \($d.approve_failed | n) · 대체됨 \($d.superseded | n)",
+      "  (요청: 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 웹 시안 — 승인: 전용 주소 [사진 페이지 승인](VM 승인키) · 관리 화면 웹 시안(승인키 입력))",
+      (if (.studio.marks | type) == "object" then "  AAA 추적 — 수집기 답 기다림 \(.studio.marks.requested | n)대 · 추적 중 \(.studio.marks.active | n)대 · 받은 소식 \(.studio.track_events | n)건 (화면 대화 › 고객 정보의 AAA 추적 — 수집기 v7.12.21 부터)" else empty end),
+      (if (.studio.marks_hold.reason | type) == "string" then "  AAA 추적 보내기 쉼(10분마다 다시) — \(.studio.marks_hold.reason | text(200))" else empty end),
+      (if ($m.last_error // null) != null then "  최근 오류: \($m.last_error | text(160))" else empty end)
+  ' "$STUDIO_STATUS_FILE" 2>/dev/null || echo "[STUDIO] 상태 파일을 읽지 못했습니다 — sudo g9crm log studio$1"
+  local w; w="$(env_value "$CREDS/web.env" CRM_WEB_FUNCTIONS_URL)"
+  [ -n "$w" ] || echo "  승인 꺼짐 — 웹 함수 주소 · CRM_WEBHOOK_SECRET 없음 (sudo g9crm cred set web)"
+}
+
+# STUDIO_CUSTOMER_PAGES as the bridge and the admin screen see it: $ETC_DIR/studio-pages.env (`studio pages on|off`,
+# kept by the setup); no file = false. The CRM reads only true or 1 as on (studio/settings.ts studioCustomerPagesFromEnv).
+studio_pages_value() {
+  local v=""
+  if [ -r "$ETC_DIR/studio-pages.env" ]; then v="$(sed -n 's/^STUDIO_CUSTOMER_PAGES=//p' "$ETC_DIR/studio-pages.env" | tail -n 1)"; fi
+  printf '%s' "${v:-false}"
+}
+# STUDIO_PAGE_KEEP_DAYS as the studio service reads it (kit 0.12.4, studio/settings.ts studioPageKeepDaysFromEnv): the
+# raw value of the file ("" when none), and the days used - 1..365, anything else 15.
+studio_keep_raw() {
+  local v=""
+  if [ -r "$ETC_DIR/studio-pages.env" ]; then v="$(sed -n 's/^STUDIO_PAGE_KEEP_DAYS=//p' "$ETC_DIR/studio-pages.env" | tail -n 1)"; fi
+  printf '%s' "$v"
+}
+studio_keep_days() {
+  local v; v="$(studio_keep_raw)"
+  if [[ "$v" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$v))" -ge 1 ] && [ "$((10#$v))" -le 365 ]; then echo "$((10#$v))"; else echo 15; fi
+}
+studio_pages_on() { case "$(studio_pages_value | tr 'A-Z' 'a-z')" in true|1) return 0 ;; *) return 1 ;; esac; }
+studio_pages_label() {
+  if studio_pages_on; then echo 켜짐; return 0; fi
+  case "$(studio_pages_value | tr 'A-Z' 'a-z')" in false|0) echo 꺼짐 ;; *) echo "꺼짐(값이 이상함 — sudo g9crm studio pages off)" ;; esac
+}
+# CRM_AUTO_LINK as the bridge reads it (kit 0.12.11, cloud/bridge.ts autoLinkFromEnv): the raw value ("" when none); on
+# unless it reads off.
+studio_link_raw() {
+  local v=""
+  if [ -r "$ETC_DIR/studio-pages.env" ]; then v="$(sed -n 's/^CRM_AUTO_LINK=//p' "$ETC_DIR/studio-pages.env" | tail -n 1)"; fi
+  printf '%s' "$v"
+}
+studio_link_on() { [ "$(studio_link_raw | tr 'A-Z' 'a-z' | tr -d '[:space:]')" != off ]; }
+
+# $ETC_DIR/studio-pages.env (0644 root, kept across setup runs): STUDIO_CUSTOMER_PAGES=true|false and (kit 0.12.4, when
+# set) STUDIO_PAGE_KEEP_DAYS=<1..365> and (kit 0.12.11, when set) CRM_AUTO_LINK=on|off, written next to it and renamed -
+# each command keeps the others' values.
+studio_pages_write() {  # studio_pages_write <true|false> [<keep days>] [<on|off>]
+  local keep="${2-$(studio_keep_raw)}" link="${3-$(studio_link_raw)}"
+  install -d -m 755 "$ETC_DIR"
+  {
+    printf '# G9 CRM — 고객 사진 페이지(STUDIO 요청 · 고객 시안 승인 · 거래 종료 뒤 삭제), written by sudo g9crm studio pages (setup keeps it)\nSTUDIO_CUSTOMER_PAGES=%s\n' "$1"
+    if [[ "$keep" =~ ^[0-9]{1,3}$ ]]; then printf 'STUDIO_PAGE_KEEP_DAYS=%s\n' "$keep"; fi
+    if [[ "$link" =~ ^(on|off)$ ]]; then printf 'CRM_AUTO_LINK=%s\n' "$link"; fi
+  } > "$ETC_DIR/studio-pages.env.new"
+  chmod 644 "$ETC_DIR/studio-pages.env.new"; mv -f "$ETC_DIR/studio-pages.env.new" "$ETC_DIR/studio-pages.env"
+}
+
+# studio pages [on|off] (kit 0.12.0): customer photo pages - the screen's [사진 페이지 요청] (STUDIO_REQUEST) and the admin
+# screen's approval of a draft requested for a customer. Off by default (owner 2026-10-19): until STUDIO 0.3.0, the web
+# install kit 0.1.10 and the collector v7.12.18 are installed a customer's page goes to the public promo site; this kit
+# (0.12.4) is the CRM's part - the plate · VIN label check at approval, the page's own address, the removal at the
+# deal's end + keep days. on shows what it does and what to check, and takes a typed yes. Both restart the bridge, the
+# admin screen and the studio service (the three that read it). Pages already released keep their link checks either
+# way; the photo info step (STUDIO_PHOTOS) and the thumbnails work off.
+# studio pages keep [<days>] (kit 0.12.4): STUDIO_PAGE_KEEP_DAYS - a customer page goes this many days after the
+# customer's deal ended (1..365, default 15); the studio service (which takes pages down) and the admin screen (which
+# says so) restart.
+studio_pages() {
+  local v yes k
+  case "$#:${1:-}" in
+    0:)
+      v="$(studio_pages_value)"
+      echo "고객 사진 페이지: $(studio_pages_label) (STUDIO_CUSTOMER_PAGES=${v//[[:cntrl:]]/?} — $ETC_DIR/studio-pages.env)"
+      echo "고객 페이지 삭제: 거래 종료 + $(studio_keep_days)일 — 바꾸기: sudo g9crm studio pages keep <1~365>"
+      if studio_pages_on; then echo "끄기: sudo g9crm studio pages off"
+      else echo "꺼져 있으면 화면의 [사진 페이지 요청]은 사진 정보 · 썸네일까지만 되고 요청은 VM 이 거절하며, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다 — 켜기: sudo g9crm studio pages on (STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 설치 뒤)"; fi ;;
+    1:on)
+      echo "고객 사진 페이지를 켜기 전에 — 먼저 설치되어 있어야 하는 것: STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 (2026-10-19 결정 — 이 키트 0.12.4 가 CRM 몫)"
+      echo "  1. 그 전에 켜면 고객 페이지가 공개 홍보 사이트(g9-promo)에 배포됩니다 — 승인하면 공개 홍보 사이트의 재고 부분이 그 고객의 차량으로 바뀌고, 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다 (WhatsApp 게시는 CRM 이 광고로 보내지 않음)"
+      echo "  2. 주소: 설치 뒤에는 고객마다 고객 페이지 사이트의 전용 주소(…/p/<번호>/) 하나에 배포되고 자동 게시되지 않습니다 — 공개 홍보 사이트와 앞서 다른 고객에게 보낸 링크는 바뀌지 않습니다"
+      echo "  3. 사진: 경매장 사진(K Car · 오토벨 · KOLON)과 G9 가 찍은 사진 — 화면의 썸네일에서 고른 사진(고르지 않은 차는 수집기가 정한 사진). 사진이 없는 페이지는 보낼 수 없습니다 (KOLON 은 STUDIO 0.3.1 부터 — 그 전 STUDIO 는 KOLON 폴더 요청을 거절하고 VIS 요청의 KOLON 차량은 빠짐)"
+      echo "  4. 승인: 전용 주소 [사진 페이지 승인](VM 에 등록한 STUDIO 승인키 — sudo g9crm cred set studio-key) 또는 관리 화면 '웹 시안'에서 미리보기 페이지의 번호판 · VIN 라벨을 확인하고 체크해야 배포됩니다(가림은 선택 — 2026-10-19 결정)"
+      echo "  5. 삭제: 그 고객의 마지막 거래가 완료 · 취소되고 진행 중인 거래가 없으면 $(studio_keep_days)일 뒤 CRM 이 페이지를 지웁니다(sudo g9crm studio pages keep <일수>) — 그 전에 STUDIO 의 보관 기간(웹 설정, 기본 15일)이 지나면 STUDIO 가 지웁니다"
+      echo "셋이 설치되었으면 yes 를 입력하세요 (그 전에 켜면 1 처럼 됩니다)"
+      yes=""; read -r -p "> " yes || true
+      if [ "$yes" != yes ]; then echo "그만뒀습니다 — 바꾼 것 없음 (고객 사진 페이지 $(studio_pages_label))"; exit 2; fi
+      studio_pages_write true
+      echo "고객 사진 페이지를 켰습니다(STUDIO_CUSTOMER_PAGES=true) — 화면의 [사진 페이지 요청] · 관리 화면 '웹 시안'의 고객 시안 승인(번호판 · VIN 라벨 확인 체크) · 거래 종료 + $(studio_keep_days)일 뒤 삭제"
+      restart_enabled g9-crm-sync g9-crm-admin g9-crm-studio ;;
+    1:off)
+      studio_pages_write false
+      echo "고객 사진 페이지를 껐습니다(STUDIO_CUSTOMER_PAGES=false) — 화면의 [사진 페이지 요청]은 사진 정보 · 썸네일까지만 되고 요청은 VM 이 거절하며, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다. 이미 배포한 페이지의 링크(T11)는 지금처럼 검사를 거쳐 보낼 수 있고, 거래가 끝난 페이지는 그대로 지웁니다"
+      restart_enabled g9-crm-sync g9-crm-admin g9-crm-studio ;;
+    1:keep)
+      k="$(studio_keep_raw)"; k="${k//[[:cntrl:]]/?}"
+      echo "고객 페이지 삭제: 거래 종료 + $(studio_keep_days)일 (STUDIO_PAGE_KEEP_DAYS=${k:-없음 — 기본 15} — $ETC_DIR/studio-pages.env)"
+      echo "바꾸기: sudo g9crm studio pages keep <1~365> — 그 고객의 마지막 거래가 완료 · 취소되고 진행 중인 거래가 없을 때부터 셈 (STUDIO 의 보관 기간이 먼저 지나면 STUDIO 가 지움)" ;;
+    2:keep)
+      k="${2:-}"
+      if ! [[ "$k" =~ ^[0-9]{1,3}$ ]] || [ "$((10#$k))" -lt 1 ] || [ "$((10#$k))" -gt 365 ]; then
+        echo "보관 일수는 1~365 사이의 숫자입니다 — 예: sudo g9crm studio pages keep 15"; exit 2
+      fi
+      k="$((10#$k))"
+      studio_pages_write "$(studio_pages_value)" "$k"
+      echo "고객 페이지 삭제를 거래 종료 + ${k}일로 했습니다(STUDIO_PAGE_KEEP_DAYS=$k) — 이미 정해진 삭제 예정일도 g9-crm-studio 가 다음 확인 때(5분 안) 다시 셈"
+      restart_enabled g9-crm-studio g9-crm-admin ;;
+    # kit 0.12.11 (4-1): the bridge's automatic T11 link draft of a released customer page - CRM_AUTO_LINK, on unless off
+    1:link)
+      if studio_link_on; then echo "배포 뒤 링크 초안: 켜짐 — 고객 사진 페이지가 배포되면 그 고객의 T11 [링크 보내기] 초안을 발송 승인에 올립니다(페이지마다 한 번 · 관문 그대로 · 보내지는 않음) — 끄기: sudo g9crm studio pages link off"
+      else echo "배포 뒤 링크 초안: 꺼짐(CRM_AUTO_LINK=off) — 배포 뒤 [링크 보내기]로 만듭니다 — 켜기: sudo g9crm studio pages link on"; fi ;;
+    2:link)
+      case "${2:-}" in
+        on|off) ;;
+        *) echo "sudo g9crm studio pages link [on|off]   (없으면 지금 상태)"; exit 2 ;;
+      esac
+      studio_pages_write "$(studio_pages_value)" "$(studio_keep_raw)" "$2"
+      if [ "$2" = on ]; then echo "배포 뒤 링크 초안을 켰습니다(CRM_AUTO_LINK=on) — 다음 배포부터 T11 초안이 발송 승인에 올라갑니다"
+      else echo "배포 뒤 링크 초안을 껐습니다(CRM_AUTO_LINK=off) — 그동안 배포된 페이지는 [링크 보내기]로 만듭니다"; fi
+      restart_enabled g9-crm-sync ;;
+    *) echo "sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수 1~365>] · sudo g9crm studio pages link [on|off]   (없으면 지금 상태)"; exit 2 ;;
+  esac
+}
+
+# cred set studio-key (kit 0.12.11, owner 2026-10-26 ① "VM 보관 + 로그인 토큰" - PRD D27 ⑤ and Q120 changed by the owner): the
+# STUDIO member's e-mail (shown as typed) and 승인키 (hidden, asked twice) into $CREDS/studio-key.env, root 0600 - the key as
+# base64 of its UTF-8 (a passphrase may hold spaces, quotes or $), STUDIO_KEY_SET_AT = now (a block after a refused key holds
+# for that registration only). Only g9-crm-studio loads it (its own uid); it is restarted. Nothing typed is echoed, logged
+# or passed as an argument. cred clear studio-key removes the file and restarts the service.
+studio_key_set() {
+  local email k1 k2 b64 at
+  echo "STUDIO 승인키를 이 VM 에 보관합니다 — 전용 주소(g9-crm.web.app)의 [사진 페이지 승인]이 이 키로 고객 사진 페이지를 배포합니다(승인자 · Google 로그인 30분 안 · 번호판 · VIN 라벨 확인)."
+  echo "키는 화면에 표시되지 않고, 이 파일(root 0600)과 g9-crm-studio 의 메모리에만 있습니다. 키가 한 번 거절되면 자동 승인을 모두 멈춥니다(STUDIO 는 다섯 번 틀리면 잠금 — 다시 등록하면 풀림)."
+  read -r -p "STUDIO 멤버 이메일(웹 관리 화면의 승인자 · 소유자 — 전용 주소에 로그인하는 Google 계정과 같아야 함): " email || true
+  email="$(printf '%s' "$email" | tr 'A-Z' 'a-z' | tr -d '[:space:]')"
+  [[ "$email" =~ ^[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || { echo "이메일 형식이 아닙니다. 저장하지 않았습니다."; exit 2; }
+  k1=""; k2=""
+  # IFS= : the key exactly as typed - spaces at either end too (the admin form sends it so; read would strip them)
+  IFS= read -r -s -p "STUDIO 승인키(화면에 표시되지 않음): " k1 || true; echo
+  IFS= read -r -s -p "한 번 더: " k2 || true; echo
+  if [ "$k1" != "$k2" ]; then unset k1 k2; echo "두 번 넣은 키가 다릅니다. 저장하지 않았습니다."; exit 2; fi
+  unset k2
+  if [ "${#k1}" -lt 8 ] || [ "${#k1}" -gt 200 ] || [[ "$k1" =~ [[:cntrl:]] ]]; then unset k1; echo "승인키는 8자 이상입니다(STUDIO 규칙 — 8 ~ 128자). 저장하지 않았습니다."; exit 2; fi
+  b64="$(printf '%s' "$k1" | base64 -w0)"; unset k1
+  at="$(date +%s)"
+  install -d -m 700 -o root -g root "$CREDS"
+  if ! write_secret_env "$CREDS/studio-key.env" "STUDIO_APPROVER_EMAIL=$email" "STUDIO_APPROVAL_KEY_B64=$b64" "STUDIO_KEY_SET_AT=$at"; then
+    unset b64; echo "저장하지 못했습니다(디스크?) — 바꾼 것 없음"; exit 1
+  fi
+  unset b64
+  echo "저장했습니다 — STUDIO 승인키: 등록됨 ($(TZ=Asia/Seoul date -d "@$at" +%Y-%m-%d)) · ${email:0:2}***@${email#*@} (확인: sudo g9crm status 의 [STUDIO])"
+  if systemctl is-enabled --quiet g9-crm-studio 2>/dev/null; then systemctl restart g9-crm-studio && echo "다시 시작: g9-crm-studio"
+  else echo "g9-crm-studio 가 꺼져 있습니다 — MQ 접속 정보가 들어오면 켜집니다(bootstrap) · 그때부터 이 키를 씀"; fi
+}
+studio_key_clear() {
+  if [ ! -e "$CREDS/studio-key.env" ]; then echo "STUDIO 승인키: 없음 — 지울 것이 없습니다"; return 0; fi
+  rm -f -- "$CREDS/studio-key.env"
+  echo "STUDIO 승인키를 지웠습니다 — 전용 주소의 [사진 페이지 승인]은 다시 등록할 때까지 멈춥니다(관리 화면 '웹 시안'의 승인키 입력은 그대로)"
+  if systemctl is-enabled --quiet g9-crm-studio 2>/dev/null; then systemctl restart g9-crm-studio && echo "다시 시작: g9-crm-studio"; fi
+}
+
+# $ETC_DIR/stage.env (kit 0.12.6, 0644 root, kept across setup runs): CRM_STAGE_CLASSIFY=on|off and, when set,
+# CRM_STAGE_DAILY_MAX=<n> - read by g9-crm-stage (messages/stages-cli.ts stageClassifyOn · stageDailyMax: on unless
+# off / 0 / false / no; the cap 1,500 when absent). Each command keeps the other's value.
+stage_env_value() { local v=""; [ -r "$ETC_DIR/stage.env" ] && v="$(sed -n "s/^$1=//p" "$ETC_DIR/stage.env" | tail -n 1)"; printf '%s' "$v"; }
+stage_on() { case "$(stage_env_value CRM_STAGE_CLASSIFY | tr 'A-Z' 'a-z')" in off|0|false|no) return 1 ;; *) return 0 ;; esac; }
+stage_label() { if stage_on; then echo 켜짐; else echo 꺼짐; fi; }
+stage_max() {
+  local v; v="$(stage_env_value CRM_STAGE_DAILY_MAX)"
+  if [[ "$v" =~ ^[0-9]{1,7}$ ]] && [ "$((10#$v))" -le 1000000 ]; then echo "$((10#$v))"; else echo 1500; fi
+}
+stage_write() {  # stage_write <on|off> <daily max or "">
+  install -d -m 755 "$ETC_DIR"
+  {
+    printf '# G9 CRM — 메시지 단계(Claude 분류 — 제안만), written by sudo g9crm stages (setup keeps it)\nCRM_STAGE_CLASSIFY=%s\n' "$1"
+    if [[ "${2:-}" =~ ^[0-9]{1,7}$ ]]; then printf 'CRM_STAGE_DAILY_MAX=%s\n' "$2"; fi
+  } > "$ETC_DIR/stage.env.new"
+  chmod 644 "$ETC_DIR/stage.env.new"; mv -f "$ETC_DIR/stage.env.new" "$ETC_DIR/stage.env"
+}
+
+# [메시지 단계] (kit 0.12.6) from the stage service's status file (rewritten every pass, 20 s - older than 10 minutes =
+# the service stopped writing it): on/off, the model, today's billed live calls against the cap (and the readings
+# imported from batches today, apart), the counts and the last error class. Strings from the file are printed without
+# control characters.
+stage_status() {
+  local at t
+  if [ ! -s "$CREDS/anthropic.env" ]; then echo "[메시지 단계] 꺼짐 — 회사 Claude 키 없음 (sudo g9crm cred set anthropic)"; return 0; fi
+  if [ ! -s "$STAGE_STATUS_FILE" ]; then echo "[메시지 단계] 상태 파일 없음 — g9-crm-stage 가 꺼져 있거나 시작 중 (sudo g9crm restart · sudo g9crm log stage)"; return 0; fi
+  at="$(jq -r '.written_at // empty' "$STAGE_STATUS_FILE" 2>/dev/null || true)"
+  t="$(date -d "$at" +%s 2>/dev/null || true)"
+  if [ -z "$at" ] || ! [[ "$t" =~ ^[0-9]+$ ]]; then echo "[메시지 단계] 상태 파일을 읽지 못했습니다 — sudo g9crm log stage"; return 0; fi
+  if [ "$(( $(date +%s) - t ))" -gt 600 ]; then echo "[메시지 단계] 상태 파일이 오래됨($(kst "$at")) — g9-crm-stage 가 멈춤? (sudo g9crm log stage)"; return 0; fi
+  jq -r '
+    def n: if type == "number" and . >= 0 then floor else 0 end;
+    def text($max): tostring | gsub("[[:cntrl:]]"; " ") | .[0:$max];
+    (.stages // {}) as $s
+    | "[메시지 단계] \(if $s.on == false then "읽기 꺼짐(sudo g9crm stages on)" else "켜짐" end) · Claude \($s.model // "?" | text(60)) 낮은 노력 · 오늘 \($s.calls_today // $s.today | n)\(if ($s.daily_max | n) > 0 then " / 상한 \($s.daily_max | n)" else " (상한 없음)" end)\(if ($s.today_batch | n) > 0 then " · 일괄 받음 \($s.today_batch | n)" else "" end) · 제안만(거래는 움직이지 않음)",
+      "  Claude 읽음 \($s.claude | n) · 담당자가 고침 \($s.manual | n)(Claude 와 다름 \($s.corrected | n)) · 기다림 \($s.pending | n) · 실패 \($s.failed | n) · 일괄 진행 \($s.batches_open | n)",
+      (if ($s.last_error // null) != null then "  최근 오류: \($s.last_error | text(120)) (sudo g9crm log stage)" else empty end)
+  ' "$STAGE_STATUS_FILE" 2>/dev/null || echo "[메시지 단계] 상태 파일을 읽지 못했습니다 — sudo g9crm log stage"
+}
+
+# stages … (kit 0.12.6): the message stage service - see the header. backfill shows the count and the estimated cost
+# (a dry run) and takes a typed yes before it submits; cancel takes a typed yes too; export writes the training data as
+# root 0600 under exports/.
+stages_cmd() {
+  local days yes out stamp n id
+  case "${1:-}" in
+    "")
+      stage_status
+      echo "읽기 $(stage_label) (CRM_STAGE_CLASSIFY — $ETC_DIR/stage.env) · 하루 상한 $(stage_max) (0 = 없음)"
+      [ -s "$CREDS/anthropic.env" ] && crm_with "$ETC_DIR/crm.env" "$ETC_DIR/stage.env" "$CREDS/db.env" -- stages status --brief || true
+      echo "sudo g9crm stages on|off · stages max [<건수>] · stages backfill [<일수>] · stages cancel <일괄> · stages export [<일수>] [--manual-only]" ;;
+    on|off)
+      [ "$#" = 1 ] || { echo "sudo g9crm stages on|off"; exit 2; }
+      stage_write "$1" "$(stage_env_value CRM_STAGE_DAILY_MAX)"
+      if [ "$1" = on ]; then echo "메시지 단계 읽기를 켰습니다 — 새 메시지(48시간 안)를 Claude 가 읽음 · 하루 상한 $(stage_max)"
+      else echo "메시지 단계 읽기를 껐습니다 — 이미 보낸 일괄(backfill)은 끝나면 그대로 받아 옴 · 담당자 단계 수정은 그대로 됨"; fi
+      restart_enabled g9-crm-stage ;;
+    max)
+      if [ "$#" = 1 ]; then echo "하루 실시간 읽기 상한: $(stage_max) (0 = 없음 — 어림 비용: 1,000건에 약 9달러) — 바꾸기: sudo g9crm stages max <건수>"; return 0; fi
+      n="${2:-}"
+      if [ "$#" != 2 ] || ! [[ "$n" =~ ^[0-9]{1,7}$ ]] || [ "$((10#$n))" -gt 1000000 ]; then echo "상한은 0~1000000 사이의 숫자입니다 — 예: sudo g9crm stages max 1500"; exit 2; fi
+      n="$((10#$n))"
+      if stage_on; then stage_write on "$n"; else stage_write off "$n"; fi
+      echo "하루 실시간 읽기 상한을 $n 으로 했습니다(CRM_STAGE_DAILY_MAX=$n) — 넘으면 다음 날(KST)까지 기다림(지난 것은 backfill 로)"
+      restart_enabled g9-crm-stage ;;
+    backfill)
+      [ -s "$CREDS/anthropic.env" ] || { echo "회사 Claude 키가 없습니다 — sudo g9crm cred set anthropic"; exit 1; }
+      days="${2:-90}"
+      if [ "$#" -gt 2 ] || ! [[ "$days" =~ ^[0-9]{1,4}$ ]] || [ "$((10#$days))" -lt 1 ] || [ "$((10#$days))" -gt 3650 ]; then echo "sudo g9crm stages backfill [<일수 1~3650>]"; exit 2; fi
+      days="$((10#$days))"
+      echo "지난 ${days}일 메시지 중 아직 단계가 없는 것(최대 10,000건 — 최근 48시간은 실시간 읽기 몫)을 셉니다 — 아직 보내지 않음"
+      crm_with "$ETC_DIR/crm.env" "$ETC_DIR/stage.env" "$CREDS/db.env" "$CREDS/anthropic.env" -- stages backfill --days "$days" --dry-run
+      echo "위 건수(messages)와 어림 비용(estimate_usd, 반값 일괄)으로 Claude 에 보내려면 yes 를 입력하세요 — 가린 글만 갑니다(이름 · 번호 · 첨부 없음)"
+      yes=""; read -r -p "> " yes || true
+      if [ "$yes" != yes ]; then echo "그만뒀습니다 — 보낸 것 없음"; exit 2; fi
+      crm_with "$ETC_DIR/crm.env" "$ETC_DIR/stage.env" "$CREDS/db.env" "$CREDS/anthropic.env" -- stages backfill --days "$days" --by "g9crm:${SUDO_USER:-root}"
+      echo "보냈습니다 — g9-crm-stage 가 5분마다 확인해 끝난 결과를 받아 옵니다 (sudo g9crm stages)" ;;
+    cancel)
+      [ -s "$CREDS/anthropic.env" ] || { echo "회사 Claude 키가 없습니다 — sudo g9crm cred set anthropic"; exit 1; }
+      id="${2:-}"
+      if [ "$#" != 2 ] || ! [[ "$id" =~ ^[A-Za-z0-9_-]{1,100}$ ]]; then echo "sudo g9crm stages cancel <일괄 번호 — sudo g9crm stages 에 나옴>"; exit 2; fi
+      echo "일괄 $id 를 그만둡니다: Anthropic 에서 아직 처리 중이면 취소(이미 처리된 요청은 비용이 듦) · 결과는 받지 않음 · 그 메시지는 다음 backfill 로 돌아감"
+      echo "하려면 yes 를 입력하세요"
+      yes=""; read -r -p "> " yes || true
+      if [ "$yes" != yes ]; then echo "그만뒀습니다 — 바꾼 것 없음"; exit 2; fi
+      # its last line: {"batch_id","state","closed","released","anthropic"} - a failure (the key, Anthropic out of reach)
+      # stops here with nothing closed
+      out="$(crm_with "$ETC_DIR/crm.env" "$ETC_DIR/stage.env" "$CREDS/db.env" "$CREDS/anthropic.env" -- stages cancel "$id")"
+      printf '%s\n' "$out"
+      case "$out" in
+        *'"closed":false'*) echo "이미 닫힌 일괄입니다 — 바꾼 것 없음" ;;
+        *'"anthropic":"refused"'*)
+          echo "!! Anthropic 이 취소를 받지 않았습니다(그쪽에 없거나 이미 끝난 일괄) — 여기서만 닫았습니다: 이미 끝난 일괄이면 비용은 청구되었고 결과는 받지 않습니다"
+          echo "남은 메시지는 다음 sudo g9crm stages backfill 이 다시 보냅니다" ;;
+        *) echo "닫았습니다 — 남은 메시지는 다음 sudo g9crm stages backfill 이 다시 보냅니다" ;;
+      esac ;;
+    export)
+      shift
+      days=365; local manual=()
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --manual-only) manual=(--manual-only) ;;
+          *) if [[ "$1" =~ ^[0-9]{1,4}$ ]] && [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 3650 ]; then days="$((10#$1))"; else echo "sudo g9crm stages export [<일수 1~3650>] [--manual-only]"; exit 2; fi ;;
+        esac
+        shift
+      done
+      install -d -m 700 -o root -g root "$CRM_ROOT/exports"
+      stamp="$(TZ=Asia/Seoul date '+%Y%m%d-%H%M')"
+      out="$CRM_ROOT/exports/message-stages-$stamp.jsonl"
+      ( umask 077; crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- stages export --out - --days "$days" "${manual[@]}" > "$out.new" ) || { rm -f -- "$out.new"; echo "!! 내보내지 못했습니다"; exit 1; }
+      chmod 600 "$out.new"; mv -f "$out.new" "$out"
+      echo "$out ($(wc -l < "$out")줄, root 0600) — 가린 글 · 가명 번호만. PC 로 옮길 때: sudo cp $out ~/ && sudo chown \$USER ~/$(basename "$out") 뒤 gcloud compute scp — 저장소 · 외부 서비스에 올리지 마세요" ;;
+    *) echo "sudo g9crm stages · stages on|off · stages max [<건수>] · stages backfill [<일수>] · stages cancel <일괄> · stages export [<일수>] [--manual-only]"; exit 2 ;;
+  esac
+}
+
+# [정형 문구] (kit 0.12.0): the types in use and those waiting for approval, from the summary line `crm templates list`
+# prints first ("… 사용 중 N종 · 승인 대기 M종[ · 사용 중지 K종]" - database only; the texts it lists after it are not
+# shown here). Types taken out of use (retire) are told apart from none seeded: they come back with approve <Txx>.
+templates_status() {
+  local out line on wait stop
+  out="$(crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- templates list 2>/dev/null || true)"
+  line="$(printf '%s\n' "$out" | sed -n '/사용 중 [0-9]\{1,4\}종 · 승인 대기 [0-9]\{1,4\}종/{p;q}')"
+  if [[ "$line" =~ 사용\ 중\ ([0-9]{1,4})종\ ·\ 승인\ 대기\ ([0-9]{1,4})종(\ ·\ 사용\ 중지\ ([0-9]{1,4})종)? ]]; then
+    on="${BASH_REMATCH[1]}"; wait="${BASH_REMATCH[2]}"; stop="${BASH_REMATCH[4]:-0}"
+  else
+    echo "[정형 문구] 확인 실패 — sudo g9crm templates"; return 0
+  fi
+  if [ "$stop" != 0 ]; then echo "[정형 문구] 사용 중 ${on}종 · 승인 대기 ${wait}종 · 사용 중지 ${stop}종"
+  else echo "[정형 문구] 사용 중 ${on}종 · 승인 대기 ${wait}종"; fi
+  if [ "$on" = 0 ] && [ "$wait" = 0 ] && [ "$stop" = 0 ]; then echo "  정형 문구가 없습니다 — sudo g9crm templates seed"
+  elif [ "$wait" != 0 ]; then echo "  승인 대기 문구 읽기: sudo g9crm templates → 승인: sudo g9crm templates approve <Txx|all> (화면에는 사용 중인 것만)"; fi
+  if [ "$stop" != 0 ]; then echo "  사용 중지한 유형 다시 쓰기: sudo g9crm templates approve <Txx> (하나씩 — 유형은 sudo g9crm templates 에 나옴)"; fi
+}
+
+# The web posts hand-off switch (kit 0.12.0 review): CRM_WEB_POSTS_HANDOFF=on in web.env, set by `web-posts on` only.
+# web.env serves two things - the STUDIO page approval on the admin screen (crmApproveDraft) and the hand-off - and
+# `cred set web` alone is the first: the hand-off (the web's WhatsApp posts as dispatches waiting for approval, sendable
+# by nothing while WhatsApp sending is off) stays off until asked for, and the setup keeps the switch as it is.
+web_posts_on() { [ -s "$CREDS/web.env" ] && [ "$(env_value "$CREDS/web.env" CRM_WEB_POSTS_HANDOFF)" = on ]; }
+
+# web.env: the functions address, CRM_WEBHOOK_SECRET, the approval mode (crm | web-key) and the hand-off switch (the
+# fourth argument, else as it was - off when none) - root 0600; a recipient cap an operator added
+# (CRM_WEB_POSTS_MAX_RECIPIENTS) is kept. g9-crm-web-posts follows the switch. The admin screen reads the same file
+# (웹 시안 approval through crmApproveDraft), so it is restarted too.
+write_web_env() {  # write_web_env <url> <secret> <crm|web-key> [on|off]
+  local max hand kv
+  max="$(env_value "$CREDS/web.env" CRM_WEB_POSTS_MAX_RECIPIENTS)"
+  hand="${4:-$(env_value "$CREDS/web.env" CRM_WEB_POSTS_HANDOFF)}"
+  [ "$hand" = on ] || hand=off
+  kv=("CRM_WEB_FUNCTIONS_URL=$1" "CRM_WEBHOOK_SECRET=$2" "CRM_WEB_POSTS_APPROVAL=$3" "CRM_WEB_POSTS_HANDOFF=$hand")
+  if [[ "$max" =~ ^[0-9]{1,5}$ ]]; then kv+=("CRM_WEB_POSTS_MAX_RECIPIENTS=$max"); fi
+  write_secret_env "$CREDS/web.env" "${kv[@]}"
+  if [ "$hand" = on ]; then
+    systemctl enable g9-crm-web-posts >/dev/null 2>&1
+    systemctl restart g9-crm-web-posts
+  else
+    systemctl disable --now g9-crm-web-posts >/dev/null 2>&1 || true
+  fi
+  if systemctl is-enabled --quiet g9-crm-admin 2>/dev/null; then systemctl restart g9-crm-admin; fi
+  # the studio service takes customer pages down with the same address and secret (crmRemovePage - kit 0.12.4)
+  if systemctl is-enabled --quiet g9-crm-studio 2>/dev/null; then systemctl restart g9-crm-studio; fi
+}
+
+# [WhatsApp 웹훅]: how Meta reaches the VM (bootstrap WEBHOOK_MODE) and what the receiver can do now
+webhook_status() {
+  local mode url how page
+  mode="$(setting CRM_WEBHOOK_MODE)"; url="$(setting CRM_PUBLIC_URL)"
+  case "$mode" in
+    cloudrun) how="Cloud Run 전달(W2′)" ;;
+    domain) how="도메인(W1)" ;;
+    *) echo "[WhatsApp 웹훅] 꺼짐 (켜기: Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap)"; return 0 ;;
+  esac
+  echo "[WhatsApp 웹훅] $how · $url/webhooks/whatsapp"
+  if [ -s "$CRM_ROOT/public/privacy.html" ]; then page="$url/privacy"; else page="없음 — sudo g9crm privacy"; fi
+  if [ ! -s "$CREDS/wa-hook.env" ]; then echo "  수신기 꺼짐 — sudo g9crm cred set wa-hook (앱 시크릿 · 확인 토큰) · 개인정보처리방침 $page"
+  elif [ ! -s "$CREDS/wa-ids.env" ]; then echo "  확인 전용(계정 연결 전 — 서명된 본문은 수신함에 보관) · 개인정보처리방침 $page"
+  else echo "  계정 연결됨 · 개인정보처리방침 $page"; fi
+}
+
+# [WhatsApp 연결]: `crm wa-status --brief` (ids only, never the token), at most three lines
+link_status() {
+  if [ ! -s "$CREDS/wa-ids.env" ]; then echo "[WhatsApp 연결] 연결 전 — sudo g9crm wa connect"; return 0; fi
+  echo "[WhatsApp 연결]"
+  { crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/wa-ids.env" -- wa-status --brief 2>&1 || echo "확인 실패 — sudo g9crm wa status"; } | head -n 3 | sed 's/^/  /' || true
+}
+
+# [Telegram 웹훅]: the same public address as WhatsApp (bootstrap WEBHOOK_MODE — the relay passes every path on), the
+# path /webhooks/telegram, and whether the receiver can run (its unit needs tg-hook.env and tg-ingest-db.env)
+tg_webhook_status() {
+  local mode url how
+  mode="$(setting CRM_WEBHOOK_MODE)"; url="$(setting CRM_PUBLIC_URL)"
+  case "$mode" in
+    cloudrun) how="Cloud Run 전달(W2′ — WhatsApp 과 같은 중계)" ;;
+    domain) how="도메인(W1)" ;;
+    *) echo "[Telegram 웹훅] 꺼짐 (켜기: Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap)"; return 0 ;;
+  esac
+  echo "[Telegram 웹훅] $how · $url/webhooks/telegram"
+  if [ ! -s "$CREDS/tg-hook.env" ]; then echo "  수신기 꺼짐 — sudo g9crm cred set telegram (CRM 에 쓸 봇의 토큰 — 경매 분석 알림 봇은 안 됨)"
+  elif [ ! -s "$CREDS/tg-ingest-db.env" ]; then echo "  수신기 꺼짐 — 웹훅 DB 계정(tg-ingest-db.env)이 없음: Cloud Shell 에서 bootstrap 을 다시 실행"
+  else echo "  수신기 켬(127.0.0.1:8793 — 비밀 헤더가 맞는 Business 업데이트만 보관) · 등록 확인: sudo g9crm tg status"; fi
+}
+
+# [Telegram 연결] from the worker's status file: bot, webhook (Telegram's undelivered updates), allowed / waiting
+# business accounts, connections that are off (information - a stranger who connected the public bot and left, an old
+# connection), held updates, attachments to fetch; the last update received (kit 0.12.11); then a "!!" line for each
+# thing that needs a hand - since 0.12.11 also no allowed connection that is on: the allowed company account's
+# connection switched off (connections.allowed_off - fix: switch it on again), else none at all (connect, allow).
+# Older than 10 minutes = the worker stopped writing it. Strings from the file are printed without control characters.
+tg_link_status() {
+  local at t err_at last
+  if [ ! -s "$CREDS/tg-token.env" ]; then echo "[Telegram 연결] 작업 꺼짐 — sudo g9crm cred set telegram"; return 0; fi
+  if [ ! -s "$TG_STATUS_FILE" ]; then echo "[Telegram 연결] 상태 파일 없음 — g9-crm-tg-worker 가 꺼져 있거나 시작 중 (sudo g9crm log tg-worker)"; return 0; fi
+  at="$(jq -r '.at // empty' "$TG_STATUS_FILE" 2>/dev/null || true)"
+  t="$(date -d "$at" +%s 2>/dev/null || true)"
+  if [ -z "$at" ] || ! [[ "$t" =~ ^[0-9]+$ ]]; then echo "[Telegram 연결] 상태 파일을 읽지 못했습니다 — sudo g9crm log tg-worker"; return 0; fi
+  if [ "$(( $(date +%s) - t ))" -gt 600 ]; then echo "[Telegram 연결] 상태 파일이 오래됨($(kst "$at")) — sudo g9crm log tg-worker"; return 0; fi
+  err_at="$(jq -r '.webhook.last_error_at // empty' "$TG_STATUS_FILE" 2>/dev/null || true)"
+  last="$(jq -r '.last_update_at // empty' "$TG_STATUS_FILE" 2>/dev/null || true)"
+  if [ -z "$last" ]; then last="아직 없음"; else last="$(TZ=Asia/Seoul date -d "$last" '+%Y-%m-%d %H:%M' 2>/dev/null || echo '?')"; fi
+  jq -r --arg errat "$(kst "$err_at" '?')" --arg last "$last" '
+    def n: if type == "number" and . >= 0 then floor else 0 end;
+    def text($max): tostring | gsub("[[:cntrl:]]"; " ") | .[0:$max];
+    (.bot // null) as $bot | (.webhook // null) as $wh | (.connections // {}) as $c | (.inbox // {}) as $i | (.media // {}) as $m
+    | (if ($bot | type) != "object" then "봇 확인 전"
+       elif ($bot.username | type) == "string" and ($bot.username | test("^[A-Za-z0-9_]{1,64}$")) then "봇 @\($bot.username)"
+       else "봇 ?" end) as $b
+    | (if ($wh | type) != "object" or ($wh.set | type) != "boolean" then "웹훅 확인 전"
+       elif $wh.set != true then "웹훅 없음(등록 전 — sudo g9crm tg webhook)"
+       elif $wh.ours != true then "웹훅이 다른 주소(sudo g9crm tg status)"
+       elif $wh.last_error != null then "웹훅 등록됨(대기 \($wh.pending | n))"
+       else "웹훅 정상(대기 \($wh.pending | n))" end) as $w
+    | "[Telegram 연결] \($b) · \($w) · 회사 계정 허용 \($c.allowed | n) · 대기 \($c.pending | n)\(if ($c.disabled | n) > 0 then " · 꺼진 연결 \($c.disabled | n)" else "" end) · 보류 \($i.held | n) · 첨부 대기 \($m.pending | n)",
+      "  마지막 수신 \($last)",
+      (if ($c.allowed_off | n) > 0 then "!! 허용한 Telegram 회사 계정의 챗봇 연결이 꺼져 있습니다(\($c.allowed_off | n)) — 그 계정의 Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기"
+       elif ($c.allowed | n) == 0 then "!! 허용된 Telegram 회사 계정 연결이 없습니다 — 챗봇 연결 · sudo g9crm tg allow" else empty end),
+      (if ($c.pending | n) > 0 then "!! 허용 대기 중인 Telegram 계정 \($c.pending | n) — sudo g9crm tg status 로 누구인지 확인 → sudo g9crm tg allow <사용자 ID> (모르는 계정은 tg deny <사용자 ID>)" else empty end),
+      (if ($wh | type) == "object" and $wh.last_error != null then "!! 웹훅 오류(\($errat)): \($wh.last_error | text(120))" else empty end),
+      (if ($c.extra_rights | n) > 0 then "!! 봇 권한이 넓습니다 — 휴대폰 앱에서 권한을 끄세요" else empty end),
+      (if ($bot | type) == "object" and $bot.business == false then "!! Business Mode 꺼짐 — @BotFather › Bot Settings › Business Mode" else empty end),
+      (if ($wh | type) != "object" or $wh.error_kind == null then empty
+       elif $wh.error_kind == "AUTH" then "!! 봇 토큰이 거절됩니다(AUTH) — @BotFather 에서 토큰을 확인한 뒤 sudo g9crm cred set telegram"
+       else "!! Bot API 확인 실패(\($wh.error_kind | text(24))) — sudo g9crm log tg-worker" end),
+      (if ($i.parked | n) > 0 then "!! 처리하지 못한 업데이트 \($i.parked | n) — sudo g9crm log tg-worker" else empty end),
+      (if ($m.failed | n) + ($m.too_large | n) > 0 then "  첨부 받기 실패 \($m.failed | n) · 20MB 넘음 \($m.too_large | n)\(if ($m.failed | n) > 0 then " — 다시 받기: sudo g9crm tg media-retry" else "" end)" else empty end)
+  ' "$TG_STATUS_FILE" 2>/dev/null || echo "[Telegram 연결] 상태 파일을 읽지 못했습니다 — sudo g9crm log tg-worker"
+}
+
+# [ERP 접속 포인트]: `crm erp status --brief`
+erp_status() {
+  echo "[ERP 접속 포인트]"
+  { crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- erp status --brief 2>&1 || echo "확인 실패 — sudo g9crm erp status"; } | head -n 3 | sed 's/^/  /' || true
+}
+
+# TG_SEND_ENABLED as the services that send see it: $ETC_DIR/tg-send.env (`tg send on|off`, loaded after crm.env) over
+# crm.env's (the setup always writes false there)
+tg_send_value() {
+  local v=""
+  if [ -r "$ETC_DIR/tg-send.env" ]; then v="$(sed -n 's/^TG_SEND_ENABLED=//p' "$ETC_DIR/tg-send.env" | tail -n 1)"; fi
+  [ -n "$v" ] || v="$(setting TG_SEND_ENABLED)"
+  printf '%s' "${v:-false}"
+}
+tg_send_label() { case "$(tg_send_value)" in true|1) echo 켜짐 ;; false|0) echo 꺼짐 ;; *) echo "값이 이상함(sudo g9crm tg send off)" ;; esac; }
+
+# The ERP folder's ID from $ETC_DIR/erp.env (`erp drive` writes the ID; a folder address put there by hand is read the
+# same way crm reads it); empty: none
+erp_folder() {
+  local v=""
+  if [ -r "$ETC_DIR/erp.env" ]; then v="$(sed -n 's/^ERP_DRIVE_FOLDER=//p' "$ETC_DIR/erp.env" | tail -n 1)"; fi
+  if [ -n "$v" ]; then drive_folder_id "$v"; fi
+}
+
+# [Telegram 계정(MTProto)]: whether the company account's session is there (the file is never loaded here) and `crm
+# tg-user-status --brief` (the service's row in the database: connection, contacts, sends - three lines, then up to two
+# "!!" lines since the kit 0.12.10: the sending account is not the allowed, connected Business account, or the
+# Business bot never delivered its sends back; up to three since 0.12.11: customer chats the bot never delivered); then
+# a session that a `cred set tg-user` killed outright left pending (no run holds the lock), if any
+tg_user_status() {
+  if [ ! -s "$CREDS/tg-user.env" ]; then
+    echo "[Telegram 계정(MTProto)] 세션 없음 — sudo g9crm cred set tg-user (연락처를 ERP 바이어와 잇기 · 승인한 메시지 발송)"
+  else
+    echo "[Telegram 계정(MTProto)] 세션 있음 · 발송 $(tg_send_label) (sudo g9crm tg send · tg user)"
+    { crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-user-status --brief 2>&1 || echo "확인 실패 — sudo g9crm tg user"; } | head -n 6 | sed 's/^/  /' || true
+  fi
+  [ -n "$(compgen -G "$CREDS/tg-user.pending*" || true)" ] || return 0
+  if tg_user_busy; then echo "  (sudo g9crm cred set|clear tg-user 실행 중 — 확인을 기다리는 세션 파일이 있음)"; return 0; fi
+  echo "!! 확인받지 못한 세션 파일이 남아 있습니다 — sudo g9crm cred clear tg-user"
+  if [ -s "$CREDS/tg-user.env" ]; then echo "  cred clear 는 지금 세션도 로그아웃합니다 — 그 뒤 sudo g9crm cred set tg-user 로 다시 로그인"; fi
+}
+
+# [ERP 원장]: the Google Drive folder (erp.env) and `crm erp-buyers-status --brief` (the last import, the seller's
+# account - its last four digits only, kit 0.12.0 -, a failed attempt, a warning: at most four lines)
+erp_ledger_status() {
+  local id
+  id="$(erp_folder)"
+  if [ -n "$id" ]; then echo "[ERP 원장] Google Drive 폴더 $id · 자동 읽기 (공유 대상 · 끄기: sudo g9crm erp drive)"
+  else echo "[ERP 원장] 자동 읽기 꺼짐 — sudo g9crm erp drive <폴더 URL 또는 ID>"; fi
+  if erp_auto_on; then echo "  거래 단계: ERP 문서에 이어진 진행 거래는 자동 이동 (끄기: sudo g9crm erp auto off)"
+  else echo "  거래 단계: 제안만(CRM_ERP_AUTO_STAGE=off — 켜기: sudo g9crm erp auto on)"; fi
+  { crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$CREDS/db.env" -- erp-buyers-status --brief 2>&1 || echo "확인 실패 — sudo g9crm erp import"; } | head -n 4 | sed 's/^/  /' || true
+}
+
+# Turn on (or restart) the WhatsApp services whose credential files are in place (see the units' conditions).
+start_wa_units() {
+  if [ -s "$CREDS/wa-hook.env" ] && [ -s "$CREDS/ingest-db.env" ]; then
+    systemctl enable g9-crm-wa-webhook >/dev/null 2>&1
+    systemctl restart g9-crm-wa-webhook
+    if [ -s "$CREDS/wa-ids.env" ]; then echo "웹훅 다시 시작 (127.0.0.1:8790 — 이 계정의 본문만 받음)"
+    else echo "웹훅 다시 시작 (127.0.0.1:8790 — 확인 전용: 계정 연결 전, 서명된 본문은 수신함에 보관)"; fi
+  elif [ ! -s "$CREDS/ingest-db.env" ]; then
+    echo "!! 웹훅 DB 계정(ingest-db.env)이 없어 웹훅을 켜지 않았습니다 — Cloud Shell 에서 bootstrap 을 다시 실행하세요"
+  fi
+  if [ -s "$CREDS/wa-ids.env" ]; then
+    systemctl enable g9-crm-wa-worker >/dev/null 2>&1
+    systemctl restart g9-crm-wa-worker
+    echo "수신 서비스(wa-worker) 다시 시작"
+  fi
+}
+
+# Turn on (or restart) the Telegram services whose credential files are in place (see the units' conditions) — apart
+# from start_wa_units, so each channel's command restarts its own services only.
+start_tg_units() {
+  if [ -s "$CREDS/tg-hook.env" ] && [ -s "$CREDS/tg-ingest-db.env" ]; then
+    systemctl enable g9-crm-tg-webhook >/dev/null 2>&1
+    systemctl restart g9-crm-tg-webhook
+    echo "Telegram 웹훅 다시 시작 (127.0.0.1:8793 — 비밀 헤더가 맞는 Business 업데이트만 받음)"
+  elif [ ! -s "$CREDS/tg-ingest-db.env" ]; then
+    echo "!! Telegram 웹훅 DB 계정(tg-ingest-db.env)이 없어 웹훅을 켜지 않았습니다 — Cloud Shell 에서 bootstrap 을 다시 실행하세요"
+  fi
+  if [ -s "$CREDS/tg-token.env" ]; then
+    systemctl enable g9-crm-tg-worker >/dev/null 2>&1
+    systemctl restart g9-crm-tg-worker
+    echo "Telegram 수신 서비스(tg-worker) 다시 시작 — 허용한 회사 계정의 대화만 기록(sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>)"
+  fi
+}
+
+# What `tg webhook` needs before setWebhook: both credential files, the public URL (bootstrap WEBHOOK_MODE) and caddy —
+# else Telegram's first delivery fails. Prints the reason and returns 1 when something is missing.
+tg_webhook_ready() {
+  if [ ! -s "$CREDS/tg-token.env" ] || [ ! -s "$CREDS/tg-hook.env" ]; then echo "먼저 sudo g9crm cred set telegram (봇 토큰 · 웹훅 비밀 값이 없습니다)"; return 1; fi
+  if [ -z "$(setting CRM_PUBLIC_URL)" ]; then echo "웹훅 공개 주소가 없습니다(웹훅 꺼짐) — Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap 을 다시 실행하세요"; return 1; fi
+  if ! systemctl is-active --quiet caddy 2>/dev/null; then echo "caddy 가 꺼져 있어 Telegram 이 웹훅에 닿지 못합니다 — sudo systemctl restart caddy · sudo g9crm log caddy"; return 1; fi
+}
+
+# `crm tg-setwebhook`: getMe → getWebhookInfo (another URL there: refused without --force) → setWebhook(<public
+# URL>/webhooks/telegram, the secret, the business updates only) → getWebhookInfo. The token and the secret, no database.
+# Registered (exit 0): the webhook is on the current address, so a change the setup had still to register is settled.
+tg_set_webhook() {
+  local rc=0
+  crm_with "$ETC_DIR/crm.env" "$CREDS/tg-token.env" "$CREDS/tg-hook.env" -- tg-setwebhook "$@" || rc=$?
+  if [ "$rc" -eq 0 ]; then rm -f "$TG_PREV_MARK"; fi
+  return "$rc"
+}
+
+# The lines `crm wa-connect` writes to its result descriptor: WA_WABA_ID=, WA_PHONE_NUMBER_ID= and WA_ACCESS_TOKEN=,
+# each exactly once, nothing else (no blank or extra line, no CR). Written to wa-token.env and wa-ids.env; anything
+# else is refused and nothing is written. Values are never printed except the two ids. Parsed with parameter
+# expansion only (a here-string could go through a temporary file).
+store_connect_result() {
+  local rest="${1:-}" line k v n=0 waba="" phone="" token=""
+  local id_re='^[0-9]{5,25}$' token_re='^[A-Za-z0-9._|-]{20,1024}$'
+  while [ -n "$rest" ]; do
+    line="${rest%%$'\n'*}"
+    if [[ "$rest" == *$'\n'* ]]; then rest="${rest#*$'\n'}"; else rest=""; fi
+    n=$((n + 1))
+    k="${line%%=*}"; v="${line#*=}"
+    if [ "$k" = "$line" ]; then n=99; break; fi
+    case "$k" in
+      WA_WABA_ID) if [ -z "$waba" ] && [[ "$v" =~ $id_re ]]; then waba="$v"; else n=99; break; fi ;;
+      WA_PHONE_NUMBER_ID) if [ -z "$phone" ] && [[ "$v" =~ $id_re ]]; then phone="$v"; else n=99; break; fi ;;
+      WA_ACCESS_TOKEN) if [ -z "$token" ] && [[ "$v" =~ $token_re ]]; then token="$v"; else n=99; break; fi ;;
+      *) n=99; break ;;
+    esac
+  done
+  if [ "$n" -ne 3 ] || [ -z "$waba" ] || [ -z "$phone" ] || [ -z "$token" ]; then
+    token=""
+    echo "연결 결과의 형식이 맞지 않습니다 — 아무것도 저장하지 않았습니다(sudo g9crm wa connect 를 다시 실행하세요)" >&2
+    return 2
+  fi
+  install -d -m 700 "$CREDS"
+  write_secret_env "$CREDS/wa-token.env" "WA_ACCESS_TOKEN=$token"
+  token=""
+  write_secret_env "$CREDS/wa-ids.env" "WA_WABA_ID=$waba" "WA_PHONE_NUMBER_ID=$phone"
+  echo "저장했습니다: WABA $waba · 전화번호 ID $phone (접근 토큰은 $CREDS/wa-token.env — 표시하지 않음)"
+}
+
+wa_app() {  # app_id config_id
+  if ! [[ "${1:-}" =~ ^[0-9]{5,25}$ && "${2:-}" =~ ^[0-9]{5,25}$ ]] || [ "$#" -ne 2 ]; then
+    echo "sudo g9crm wa app <앱 ID> <설정 ID> — 둘 다 숫자(개발자 앱의 앱 ID · Facebook 로그인(비즈니스) › 구성의 Embedded Signup 설정 ID)"
+    exit 2
+  fi
+  install -d -m 755 "$ETC_DIR"
+  printf '# G9 CRM — Meta app (public values), written by sudo g9crm wa app\nWA_APP_ID=%s\nWA_ES_CONFIG_ID=%s\n' "$1" "$2" > "$ETC_DIR/wa-app.env.new"
+  chmod 644 "$ETC_DIR/wa-app.env.new"; mv -f "$ETC_DIR/wa-app.env.new" "$ETC_DIR/wa-app.env"
+  echo "저장했습니다: 앱 ID $1 · 설정 ID $2 ($ETC_DIR/wa-app.env)"
+  [ -s "$CRM_ROOT/public/privacy.html" ] || echo "다음: sudo g9crm privacy (개인정보처리방침 페이지)"
+  local url; url="$(setting CRM_PUBLIC_URL)"
+  if [ -n "$url" ]; then
+    echo "그다음: Meta 앱 › WhatsApp › 구성에서 콜백 URL $url/webhooks/whatsapp → Verify and save · 필드 구독 → sudo g9crm wa connect"
+  else
+    echo "그다음: 웹훅 공개 주소가 아직 없습니다(웹훅 꺼짐) — Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap 을 다시 실행한 뒤 Meta 에 콜백 URL 을 넣으세요"
+  fi
+}
+
+wa_connect() {
+  local url out="" rc=0 yn
+  url="$(setting CRM_PUBLIC_URL)"
+  [ -s "$CREDS/wa-hook.env" ] || { echo "먼저 sudo g9crm cred set wa-hook (앱 시크릿 · 웹훅 확인 토큰)"; exit 1; }
+  [ -s "$ETC_DIR/wa-app.env" ] || { echo "먼저 sudo g9crm wa app <앱 ID> <설정 ID> (Meta 개발자 앱의 공개 값)"; exit 1; }
+  [ -n "$url" ] || { echo "웹훅 공개 주소가 없습니다(웹훅 꺼짐) — Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap 을 다시 실행하세요"; exit 1; }
+  systemctl is-active --quiet caddy 2>/dev/null || { echo "caddy 가 꺼져 있어 연결 페이지가 열리지 않습니다 — sudo systemctl restart caddy · sudo g9crm log caddy"; exit 1; }
+  if [ -s "$CREDS/wa-ids.env" ]; then
+    read -r -p "이미 연결한 계정이 있습니다. 새로 연결하면 계정 ID · 접근 토큰을 바꿉니다. 계속할까요? [y/N] " yn
+    case "$yn" in y|Y|yes|YES) ;; *) echo "그만뒀습니다 — 바꾼 것 없음"; exit 0 ;; esac
+  fi
+  echo "연결 페이지를 엽니다. 아래 1회용 주소를 비즈니스 포트폴리오 관리자 Facebook 계정으로 로그인된 PC 브라우저에서 여세요."
+  echo "끝나면 이 명령이 저절로 이어집니다 (그만두기: Ctrl+C)."
+  # The token comes back on descriptor 3 (a pipe into $out), the page's log lines go to the terminal (4 = our stdout,
+  # closed again for the child).
+  # A trap keeps this shell alive through Ctrl+C: wa-connect waits for a finish already running and may still hand
+  # over a result, which must not be thrown away (runuser re-raises the signal it caught after the child ends).
+  trap 'echo' INT
+  exec 4>&1
+  out="$(crm_with "$ETC_DIR/crm.env" "$ETC_DIR/wa-app.env" "$CREDS/db.env" "$CREDS/wa-hook.env" -- wa-connect --result-fd 3 3>&1 1>&4 4>&-)" || rc=$?
+  exec 4>&-
+  trap - INT
+  if [ -z "$out" ]; then
+    case "$rc" in
+      0) echo "연결 결과를 받지 못했습니다 — 바꾼 것 없음. 다시: sudo g9crm wa connect"; exit 1 ;;
+      3|130) echo "시간이 지났거나 그만뒀습니다 — 바꾼 것 없음. 다시: sudo g9crm wa connect"; exit 3 ;;
+      *) echo "연결하지 못했습니다(위 메시지) — 바꾼 것 없음. 다시: sudo g9crm wa connect"; exit "$rc" ;;
+    esac
+  fi
+  if ! store_connect_result "$out"; then out=""; exit 1; fi
+  out=""
+  start_wa_units
+  echo
+  echo "연결했습니다. 이때부터 24시간 안에:"
+  echo "  1. 다른 휴대폰에서 G9 번호로 시험 메시지를 보내고 → sudo g9crm wa status (마지막 웹훅 · 앱 구독 확인)"
+  echo "  2. sudo g9crm wa sync              연락처 → 이력 (한 번만 — 웹훅이 온 뒤에)"
+  echo "  3. PC 의 WhatsApp Web 다시 연결 · WhatsApp Manager 결제 수단 · 앱 공개(Live)"
+}
+
+privacy_page() {
+  local url company email tmp rc=0 email_re='^[^[:space:]@<>]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$'
+  url="$(setting CRM_PUBLIC_URL)"
+  echo "개인정보처리방침 페이지를 만듭니다(한국어 · 영어). Meta 앱 › 설정 › 기본 설정의 '개인정보처리방침 URL' 에 넣는 주소입니다."
+  echo "같은 /privacy 주소가 Telegram 봇의 개인정보처리방침도 됩니다(@BotFather 의 봇 설정 · 명함 · 봇 소개에 쓸 수 있음)."
+  read -r -p "회사 이름 (1~80자): " company
+  read -r -p "연락 이메일 (열람 · 삭제 요청을 받을 주소): " email
+  if [ -z "${company// /}" ] || [[ "$company" =~ [[:cntrl:]] || "$company" == *[\<\>]* ]]; then
+    echo "회사 이름은 1~80자, 제어 문자나 < > 없이 적습니다 — 바꾼 것 없음"; exit 2
+  fi
+  [[ "$email" =~ $email_re ]] || { echo "이메일 주소 형식이 아닙니다 — 바꾼 것 없음"; exit 2; }
+  install -d -m 755 "$CRM_ROOT/public"
+  tmp="$(mktemp "$CRM_ROOT/public/.privacy.XXXXXX")"
+  crm_with "$ETC_DIR/crm.env" -- privacy-page --company="$company" --contact="$email" > "$tmp" || rc=$?
+  if [ "$rc" -ne 0 ] || ! head -c 15 "$tmp" | grep -qi '^<!doctype html>'; then
+    rm -f "$tmp"; echo "페이지를 만들지 못했습니다(위 메시지) — 바꾼 것 없음"; exit "$(( rc ? rc : 1 ))"
+  fi
+  chmod 644 "$tmp"; mv -f "$tmp" "$CRM_ROOT/public/privacy.html"
+  if [ -n "$url" ]; then echo "공개했습니다: $url/privacy"
+  else echo "저장했습니다($CRM_ROOT/public/privacy.html) — 웹훅이 꺼져 있어 아직 공개되지 않습니다(WEBHOOK_MODE=cloudrun 으로 bootstrap)"; fi
+}
+
+# Restart each given unit that is enabled (the services that read a file just changed); a failure is said, not fatal.
+restart_enabled() {
+  local u
+  for u in "$@"; do
+    systemctl is-enabled --quiet "$u" 2>/dev/null || continue
+    if systemctl restart "$u"; then echo "다시 시작: $u"; else echo "!! $u 를 다시 시작하지 못했습니다 — sudo g9crm log ${u#g9-crm-}"; fi
+  done
+}
+
+# $ETC_DIR/tg-send.env (0644 root, kept across setup runs): TG_SEND_ENABLED=true|false, written next to it and renamed
+tg_send_write() {
+  install -d -m 755 "$ETC_DIR"
+  printf '# G9 CRM — Telegram 발송(회사 계정 MTProto), written by sudo g9crm tg send · cred set|clear tg-user (setup keeps it)\nTG_SEND_ENABLED=%s\n' "$1" > "$ETC_DIR/tg-send.env.new"
+  chmod 644 "$ETC_DIR/tg-send.env.new"; mv -f "$ETC_DIR/tg-send.env.new" "$ETC_DIR/tg-send.env"
+}
+
+# Sending back off when tg-send.env says anything else - cred clear tg-user: nothing is left to send with; cred set
+# tg-user: a new session sends only after `tg send on` -, then the services that read it restart.
+tg_send_off_if_on() {
+  case "$(tg_send_value)" in false|0) return 0 ;; esac
+  tg_send_write false
+  echo "Telegram 발송을 껐습니다(TG_SEND_ENABLED=false — 켜기: sudo g9crm tg send on)"
+  restart_enabled g9-crm-sync g9-crm-admin
+}
+
+# The `발송 …` line of `crm tg-user-status --brief`: what g9-crm-tg-user last recorded in the database - the approved
+# Telegram messages still waiting ("보낼 차례 n") among it. Database only, never the session: safe while the unit runs.
+# Read before tg send on|off changes anything, so it is the state before the change.
+tg_send_queue_line() {
+  local out line
+  out="$(crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-user-status --brief 2>/dev/null || true)"
+  line="$(printf '%s\n' "$out" | sed -n '/^발송 /{p;q}')"
+  line="${line//[[:cntrl:]]/ }"
+  if [ -n "$line" ]; then printf '  바꾸기 전 g9-crm-tg-user 의 마지막 기록: %s\n' "${line:0:200}"
+  else echo "  보낼 차례: 기록 없음 — sudo g9crm tg user"; fi
+}
+
+# $ETC_DIR/send-delay.env (0644 root, kept across setup runs): CRM_SEND_DELAY_SECONDS=<0-600> - kit 0.12.11 (PRD R18,
+# Q178): an approved Telegram message waits that long - its cancel window, the screens' and the admin page's
+# [보내기 취소] - before g9-crm-tg-user takes it. Read by what approves (sync, admin: next_send_at = the approval + n s).
+# No file = 30; 0 = the sender's next pass, as before 0.12.11.
+send_delay_value() {
+  local v=""
+  if [ -r "$ETC_DIR/send-delay.env" ]; then v="$(sed -n 's/^CRM_SEND_DELAY_SECONDS=//p' "$ETC_DIR/send-delay.env" | tail -n 1)"; fi
+  v="${v//[[:space:]]/}"
+  printf '%s' "${v:-30}"
+}
+# the window as the status lines say it: n초 · 없음(0) · a value the services refuse to start with (telegram/config.ts
+# sendDelayFromEnv - 0 to 600 whole seconds) said so
+send_delay_label() {
+  local v
+  v="$(send_delay_value)"
+  if [[ "$v" =~ ^(0|[1-9][0-9]{0,2})$ ]] && [ "$v" -le 600 ]; then
+    if [ "$v" = 0 ]; then printf '없음(0초 — 승인하면 곧바로)'; else printf '%s초' "$v"; fi
+  else
+    printf '%s(값이 이상함 — sudo g9crm tg send delay 30)' "${v//[[:cntrl:]]/?}"
+  fi
+}
+send_delay_write() {
+  install -d -m 755 "$ETC_DIR"
+  printf '# G9 CRM — Telegram 승인 뒤 보내기 전 취소 창(초), written by sudo g9crm tg send delay (setup keeps it)\nCRM_SEND_DELAY_SECONDS=%s\n' "$1" > "$ETC_DIR/send-delay.env.new"
+  chmod 644 "$ETC_DIR/send-delay.env.new"; mv -f "$ETC_DIR/send-delay.env.new" "$ETC_DIR/send-delay.env"
+}
+send_delay_usage() { echo "sudo g9crm tg send delay [<초>]   (0 ~ 600, 0 = 곧바로 · 없으면 지금 값)"; }
+# tg send delay [<초>]: without a number the window now; 0-600 written and what approves (sync, admin) restarted - the
+# approvals made from then on wait the new time (one already queued keeps its own)
+send_delay() {
+  local n
+  case "$#" in
+    0) echo "보내기 전 취소 창: $(send_delay_label) (CRM_SEND_DELAY_SECONDS — $ETC_DIR/send-delay.env, 없으면 30초) — 승인한 Telegram 메시지는 그동안 화면 · 관리 화면의 [보내기 취소]로 멈출 수 있습니다" ;;
+    1)
+      if ! [[ "$1" =~ ^(0|[1-9][0-9]{0,2})$ ]] || [ "$1" -gt 600 ]; then send_delay_usage; exit 2; fi
+      n="$1"
+      send_delay_write "$n"
+      if [ "$n" = 0 ]; then echo "보내기 전 취소 창을 없앴습니다(CRM_SEND_DELAY_SECONDS=0) — 승인한 Telegram 메시지는 곧바로 나가고 [보내기 취소]는 할 수 없습니다"
+      else echo "보내기 전 취소 창을 ${n}초로 바꿨습니다(CRM_SEND_DELAY_SECONDS=$n) — 이제부터 승인한 Telegram 메시지는 ${n}초 뒤에 나가고 그 안에 [보내기 취소]로 멈출 수 있습니다"; fi
+      restart_enabled g9-crm-sync g9-crm-admin ;;
+    *) send_delay_usage; exit 2 ;;
+  esac
+}
+
+# tg send [on|off]: TG_SEND_ENABLED for the services that draft and approve (sync, admin) and send (tg-user). on and off
+# also show the queue as the account's service last recorded it; approvals left waiting by off go out at the next on
+# (the sender skips those older than 72 hours). tg send delay (kit 0.12.11): the cancel window (send_delay).
+tg_send() {
+  local v q d
+  case "$#:${1:-}" in
+    0:)
+      v="$(tg_send_value)"
+      echo "Telegram 발송: $(tg_send_label) (TG_SEND_ENABLED=${v//[[:cntrl:]]/?} — $ETC_DIR/tg-send.env)"
+      if [ -s "$CREDS/tg-user.env" ]; then echo "회사 Telegram 세션: 있음 — 켜기 · 끄기: sudo g9crm tg send on|off"
+      else echo "회사 Telegram 세션: 없음 — 보내려면 먼저 sudo g9crm cred set tg-user"; fi
+      echo "보내기 전 취소 창: $(send_delay_label) — 바꾸기: sudo g9crm tg send delay <초>" ;;
+    *:delay) shift; send_delay "$@" ;;
+    1:on)
+      [ -s "$CREDS/tg-user.env" ] || { echo "먼저 sudo g9crm cred set tg-user — 회사 Telegram 세션이 없어 보낼 수 없습니다. 바꾼 것 없음"; exit 1; }
+      q="$(tg_send_queue_line)"
+      tg_send_write true
+      d="$(send_delay_value)"
+      if [[ "$d" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$d" -le 600 ]; then d=" · 승인 뒤 ${d}초 안에는 [보내기 취소]"; else d=""; fi
+      echo "Telegram 발송을 켰습니다(TG_SEND_ENABLED=true) — 화면에서 승인했거나 승인자가 전용 주소에서 [보내기]한 Telegram 메시지만 회사 계정으로 보냅니다(자동 발송 없음${d})"
+      printf '%s\n' "$q"
+      restart_enabled g9-crm-sync g9-crm-admin g9-crm-tg-user ;;
+    1:off)
+      q="$(tg_send_queue_line)"
+      tg_send_write false
+      echo "Telegram 발송을 껐습니다(TG_SEND_ENABLED=false) — 화면의 Telegram 보내기 · 승인도 멈춤"
+      printf '%s\n' "$q"
+      echo "승인했지만 아직 보내지 않은 Telegram 메시지는 남아 있다가 다시 켜면 나갑니다 — 72시간이 지난 승인은 보내지 않습니다"
+      restart_enabled g9-crm-sync g9-crm-admin g9-crm-tg-user ;;
+    *) echo "sudo g9crm tg send [on|off] | tg send delay [<초>]   (없으면 지금 상태)"; exit 2 ;;
+  esac
+}
+
+# `crm tg-user-logout` (as $TG_RUN_AS) with a saved session (auth.LogOut: this VM's session ends; one that already ended
+# is said so, exit 0), then the file goes whatever the answer - a session left on the VM is the bigger risk. Returns the
+# logout's code.
+tg_user_logout() {  # session file
+  local f="$1" rc=0
+  if [ -s "$f" ]; then crm_tg "$ETC_DIR/crm.env" "$f" -- tg-user-logout || rc=$?; fi
+  rm -f -- "$f"
+  if [ "$rc" -ne 0 ]; then echo "!! 로그아웃하지 못했습니다(위 메시지) — 세션 파일은 지웠습니다. 휴대폰 Telegram › 설정 › 기기에서 'G9 CRM (VM)' 을 종료하세요"; fi
+  return "$rc"
+}
+
+# The same for a session this run holds in memory only (its pending file could not be written): the values in that one
+# run's environment, as for the login
+tg_user_logout_values() {  # api id, api hash, session
+  ( export TG_USER_API_ID="$1" TG_USER_API_HASH="$2" TG_USER_SESSION="$3"; crm_tg "$ETC_DIR/crm.env" -- tg-user-logout )
+}
+
+# cred set|clear tg-user run one at a time, and never while the setup turns g9-crm-tg-user on or off (it takes the same
+# lock, waiting a while): a second run is refused at once. The lock stays on descriptor 9 until this run ends - its EXIT
+# trap included - and is not handed on to crm (crm_as closes 9).
+TG_USER_LOCK="$CREDS/.tg-user.lock"
+TG_USER_LOCKED=""
+tg_user_lock() {
+  local um
+  [ -z "$TG_USER_LOCKED" ] || return 0
+  install -d -m 700 "$CREDS"
+  um="$(umask)"; umask 077
+  exec 9>>"$TG_USER_LOCK"
+  umask "$um"
+  if ! flock -n 9; then
+    exec 9>&-
+    echo "다른 sudo g9crm cred set|clear tg-user 가 실행 중입니다 — 끝난 뒤 다시"
+    exit 1
+  fi
+  TG_USER_LOCKED=1
+}
+# Whether a run (or the setup) holds the lock right now: a shared probe, released at once
+tg_user_busy() {
+  [ -e "$TG_USER_LOCK" ] || return 1
+  ! flock -n -s "$TG_USER_LOCK" true 2>/dev/null
+}
+
+# A new session nobody has confirmed yet (cred set tg-user): tg-user.pending.XXXXXX, one per run (0600 from creation),
+# never read by the setup or the unit. tg_user_drop_pending logs it out and deletes it; the EXIT trap calls it, so it
+# goes whatever ends the run before it is renamed (Ctrl+C is trapped; a dropped SSH connection ends the shell through
+# the trap). Globals: a function's locals are gone by the time the EXIT trap runs. Never tg-user.env.
+TG_USER_PENDING=""
+# what a failed replacement says: the session there before is untouched
+TG_USER_KEPT=""
+tg_user_drop_pending() {
+  local f="$TG_USER_PENDING"
+  [ -n "$f" ] || return 0
+  TG_USER_PENDING=""
+  tg_user_logout "$f" || true
+  rm -f -- "$f.new"
+}
+tg_user_kept() { if [ -n "$TG_USER_KEPT" ]; then echo "$TG_USER_KEPT"; fi; }
+# Pending sessions of runs killed outright (no trap ran) - every tg-user.pending* there, a half-written .new included:
+# logged out with what they hold and deleted by the next cred set / clear tg-user. Called only with the lock held, so
+# none of them belongs to a run still going.
+tg_user_drop_stale() {
+  local f
+  for f in "$CREDS"/tg-user.pending*; do
+    [ -e "$f" ] || continue
+    if [ -s "$f" ]; then
+      echo "확인받지 못한 채 남은 세션(${f##*/})을 로그아웃하고 지웁니다:"
+      tg_user_logout "$f" || true
+    else
+      rm -f -- "$f"
+    fi
+  done
+}
+
+# cred clear tg-user (under the lock): the service stopped and disabled first (never two processes with one session),
+# then the logout and the file, and sending off (nothing left to send with)
+tg_user_clear() {
+  local rc=0
+  tg_user_lock
+  systemctl disable --now g9-crm-tg-user >/dev/null 2>&1 || true
+  tg_user_drop_stale
+  if [ -s "$CREDS/tg-user.env" ]; then
+    tg_user_logout "$CREDS/tg-user.env" || rc=$?
+    echo "g9-crm-tg-user 끔 · 회사 Telegram 세션 지움($CREDS/tg-user.env)"
+  else
+    rm -f "$CREDS/tg-user.env"
+    echo "g9-crm-tg-user 끔 — 저장한 회사 Telegram 세션은 없습니다"
+  fi
+  tg_send_off_if_on
+  return "$rc"
+}
+
+# cred set tg-user (under the lock): the company Telegram account's session (MTProto) for g9-crm-tg-user. What it is
+# first, then the api id and hash (my.telegram.org, made with this account) and the phone number - checked before
+# anything runs. `crm tg-user-login --result-fd 3` (as $TG_RUN_AS) asks on the terminal for the login code - usually in
+# the account's Telegram apps, else by SMS or to the login e-mail, as its prompt says - and the 2FA password, and hands
+# the session string over on descriptor 3 only (captured here, never printed). The session is saved as pending, `crm
+# tg-user-whoami` shows whose it is, and only a typed yes makes it tg-user.env and starts the service - otherwise (no,
+# Ctrl+C, a dropped connection) it is logged out and deleted. A session already there (asked first) keeps working until
+# that yes - the service runs on with it -; only then is the service stopped, the old session logged out and the new
+# one put in its place. Sending stays off until `tg send on`.
+tg_user_set() {
+  local out="" rc=0 session who acct yes TG_API_ID="" TG_API_HASH="" TG_PHONE="" replace=""
+  tg_user_lock
+  if [ -s "$CREDS/tg-user.env" ]; then
+    read -r -p "이미 저장한 회사 Telegram 세션이 있습니다. 새 세션을 확인(yes)한 뒤에 지금 세션을 로그아웃하고 바꿉니다(그때까지 지금 세션 그대로). 계속할까요? [y/N] " yes || true
+    case "$yes" in y|Y|yes|YES) replace=1 ;; *) echo "그만뒀습니다 — 바꾼 것 없음"; exit 0 ;; esac
+    TG_USER_KEPT="지금 세션 · g9-crm-tg-user 는 그대로입니다(바꾼 것 없음)"
+  fi
+  echo "회사 Telegram 계정의 세션(MTProto)을 이 VM 에 만듭니다. 먼저 읽어 주세요:"
+  echo "  · 이 세션은 회사 Telegram 계정 전체(모든 대화 · 연락처 · 그룹)에 접근할 수 있는 로그인입니다 — 휴대폰 · PC 처럼 기기가"
+  echo "    하나 더 붙습니다('G9 CRM (VM)'). 세션은 $CREDS/tg-user.env(root 만 읽음)에만 두고 화면 · 로그에 내지 않습니다."
+  echo "  · CRM 은 이 세션으로 연락처(친구 목록)를 읽어 ERP 바이어와 맞은 것만 저장하고, 화면에서 승인한 메시지만 회사 계정으로"
+  echo "    보냅니다(발송은 sudo g9crm tg send on 전까지 꺼짐). 대화 이력 · 그룹 · 채널은 읽지 않습니다."
+  echo "  · 준비: https://my.telegram.org 에 이 회사 계정의 전화번호로 로그인 › API development tools 에서 만든 api_id(숫자) ·"
+  echo "    api_hash(32자). 다른 사람 계정으로 만든 값은 쓰지 마세요."
+  echo "  · 로그인 코드는 보통 회사 계정이 로그인된 Telegram 앱으로 옵니다 — 아니면 SMS · 로그인 이메일로 올 수 있으니 아래 안내를 따르세요."
+  echo "    2단계 인증 비밀번호를 쓰면 그것도 묻습니다(화면에 안 보임 · 저장하지 않음)."
+  echo "  · 끊기: 휴대폰 Telegram › 설정 › 기기에서 'G9 CRM (VM)' 세션 종료, 또는 sudo g9crm cred clear tg-user"
+  # the shapes crm checks (telegram/user/config.ts), so nothing runs with a value it would refuse
+  ask_shown TG_API_ID "api_id(숫자)" '^[1-9][0-9]{2,9}$' "숫자 3~10자리"
+  ask TG_API_HASH "api_hash(32자 — 화면에 표시되지 않음)" '^[0-9A-Fa-f]{32}$' "0-9 · a-f 32자"
+  TG_API_HASH="${TG_API_HASH,,}"
+  ask_shown TG_PHONE "회사 계정의 전화번호(국제 형식 — 예: +82 10-0000-0000)" '^\+[1-9][0-9]{7,14}$' "+ 와 국가번호로 시작하는 국제 형식"
+  tg_user_drop_stale
+  # The service keeps running meanwhile: a new login is a session of its own (another auth key), so the one it uses is
+  # not touched before the yes below.
+  echo "Telegram 에 로그인합니다 (그만두기: Ctrl+C)"
+  # The session comes back on descriptor 3 (a pipe into $out), the prompts and the account line go to the terminal (4 =
+  # our stdout, closed again for the child). The trap keeps this shell alive through Ctrl+C while crm runs: a session
+  # handed over just before is still checked and logged out, never dropped while it stays valid at Telegram (at the
+  # question below, Ctrl+C is a no).
+  trap 'echo' INT
+  exec 4>&1
+  out="$(export TG_USER_API_ID="$TG_API_ID" TG_USER_API_HASH="$TG_API_HASH" TG_USER_PHONE="$TG_PHONE"
+         crm_tg "$ETC_DIR/crm.env" -- tg-user-login --result-fd 3 3>&1 1>&4 4>&-)" || rc=$?
+  exec 4>&-
+  TG_PHONE=""
+  session="${out#TG_USER_SESSION=}"; out=""
+  if [ -z "$session" ]; then
+    TG_API_HASH=""
+    case "$rc" in
+      0) echo "로그인 결과를 받지 못했습니다 — 저장하지 않았습니다. 다시: sudo g9crm cred set tg-user"; rc=1 ;;
+      130) echo "그만뒀습니다 — 저장하지 않았습니다" ;;
+      *) echo "로그인하지 못했습니다(위 메시지) — 저장하지 않았습니다. 다시: sudo g9crm cred set tg-user" ;;
+    esac
+    tg_user_kept
+    exit "$rc"
+  fi
+  # one line of a GramJS StringSession as crm checks it (TG_SESSION_RE) - also safe in a systemd EnvironmentFile and in
+  # load_env (no spaces, quotes, backslashes or $)
+  if ! [[ "$session" =~ ^1[A-Za-z0-9+/_-]{200,1000}={0,2}$ ]]; then
+    session=""; TG_API_HASH=""
+    echo "로그인 결과(세션)의 형식이 맞지 않습니다 — 저장하지 않았습니다. 휴대폰 Telegram › 설정 › 기기에 'G9 CRM (VM)' 이 보이면 종료하세요"
+    tg_user_kept
+    exit 1
+  fi
+  # Pending until the yes: a file of this run's own (mktemp: 0600 from creation), written through <file>.new and
+  # renamed. Any failure there (a full disk) leaves nothing half-written, and the session still ends at Telegram - logged
+  # out with the values in memory.
+  install -d -m 700 "$CREDS"
+  trap 'tg_user_drop_pending >/dev/null 2>&1 || true' EXIT
+  if ! TG_USER_PENDING="$(mktemp "$CREDS/tg-user.pending.XXXXXX")" ||
+    ! write_secret_env "$TG_USER_PENDING" "TG_USER_API_ID=$TG_API_ID" "TG_USER_API_HASH=$TG_API_HASH" "TG_USER_SESSION=$session"; then
+    if [ -n "$TG_USER_PENDING" ]; then rm -f -- "$TG_USER_PENDING" "$TG_USER_PENDING.new"; fi
+    TG_USER_PENDING=""
+    tg_user_logout_values "$TG_API_ID" "$TG_API_HASH" "$session" || true
+    session=""; TG_API_HASH=""
+    echo "세션을 저장하지 못했습니다 — 휴대폰 Telegram › 설정 › 기기에서 'G9 CRM (VM)' 이 보이면 종료하세요"
+    tg_user_kept
+    exit 1
+  fi
+  session=""; TG_API_HASH=""
+  # whose session it is, from what was saved (the session only in that one run's environment)
+  rc=0; who="$(crm_tg "$ETC_DIR/crm.env" "$TG_USER_PENDING" -- tg-user-whoami)" || rc=$?
+  [ -z "$who" ] || printf '%s\n' "$who"
+  acct="${who%%$'\n'*}"; acct="${acct#계정: }"; acct="${acct//[[:cntrl:]]/ }"; acct="${acct:0:160}"
+  if [ "$rc" -ne 0 ] || [ -z "${acct// /}" ]; then
+    echo "저장한 세션으로 계정을 확인하지 못했습니다(위 메시지) — 그 세션을 로그아웃하고 지웁니다. 다시: sudo g9crm cred set tg-user"
+    tg_user_drop_pending
+    tg_user_kept
+    exit 1
+  fi
+  echo "이 계정($acct)이 회사 Telegram 계정입니까? 직원 개인 계정이면 안 됩니다 (yes 입력)"
+  # Ctrl+C at the question is a no, at once (a trapped signal would only interrupt the read and let it go on)
+  trap 'echo; echo "그만뒀습니다 — 방금 만든 세션을 로그아웃하고 지웁니다"; tg_user_drop_pending; tg_user_kept; exit 2' INT
+  yes=""; read -r -p "> " yes || true
+  if [ "$yes" != yes ]; then
+    echo "그만뒀습니다 — 방금 만든 세션을 로그아웃하고 지웁니다"
+    tg_user_drop_pending
+    tg_user_kept
+    exit 2
+  fi
+  # Confirmed: from here on it is the company account's session. The swap is short and must not stop halfway - Ctrl+C
+  # is ignored until the service runs again (a dropped connection still ends the run through the EXIT trap, which logs
+  # the new session out while it is pending).
+  trap '' INT
+  # tg-user.env as it is now: the lock keeps every other cred set|clear tg-user out, not a file put there by other means
+  # - one this run did not ask about is not replaced
+  if [ -z "$replace" ] && [ -s "$CREDS/tg-user.env" ]; then
+    echo "!! 그 사이에 다른 회사 Telegram 세션이 저장되었습니다($CREDS/tg-user.env) — 바꾸지 않았습니다. 방금 만든 세션을 로그아웃하고 지웁니다"
+    tg_user_drop_pending
+    exit 1
+  fi
+  # never two processes with one session: the service stops before the old session is logged out
+  systemctl stop g9-crm-tg-user >/dev/null 2>&1 || true
+  if [ -s "$CREDS/tg-user.env" ]; then
+    echo "이전 세션을 로그아웃합니다:"
+    tg_user_logout "$CREDS/tg-user.env" || echo "  새 세션도 'G9 CRM (VM)' 입니다 — 둘이 보이면 마지막 활동이 이른 쪽이 이전 세션입니다"
+  fi
+  mv -f -- "$TG_USER_PENDING" "$CREDS/tg-user.env"
+  TG_USER_PENDING=""
+  trap - EXIT
+  tg_send_off_if_on
+  systemctl enable g9-crm-tg-user >/dev/null 2>&1
+  systemctl restart g9-crm-tg-user
+  trap - INT
+  echo "저장했습니다(tg-user.env — 값은 표시하지 않음). g9-crm-tg-user 켬 — 연락처를 읽어 ERP 바이어와 맞은 것만 저장합니다"
+  echo "  확인: sudo g9crm tg user · 발송(화면에서 승인한 Telegram 메시지를 회사 계정으로): sudo g9crm tg send on"
+}
+
+# A Google Drive folder as people copy it - the address of the folder opened on drive.google.com (…/drive/folders/<ID>,
+# …/drive/u/<n>/folders/<ID>, …?id=<ID>) or the bare ID - reduced to the ID; nothing when it is neither (a PC path such
+# as G:\… names nothing Drive knows)
+drive_folder_id() {
+  local v="${1#https://}" id='[A-Za-z0-9_-]{10,200}'
+  if [[ "$v" =~ ^drive\.google\.com/drive/(u/[0-9]{1,2}/)?folders/($id)([/?#].*)?$ ]]; then printf '%s' "${BASH_REMATCH[2]}"
+  elif [[ "$v" =~ ^drive\.google\.com/(open|folderview)\?(.*&)?id=($id)(&.*)?$ ]]; then printf '%s' "${BASH_REMATCH[3]}"
+  elif [[ "$1" =~ ^$id$ ]]; then printf '%s' "$1"; fi
+}
+
+# A service account's address as crm checks ERP_DRIVE_SA (erp/drive.ts SA_EMAIL_RE; a domain-scoped project included)
+SA_EMAIL_RE='^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z0-9][a-z0-9.-]{0,98}[a-z0-9]\.iam\.gserviceaccount\.com$'
+# ERP_DRIVE_INTERVAL_MIN as crm takes it (erp/sync.ts: whole minutes, 5-1440; default 30)
+ERP_INTERVAL_DEFAULT=30
+
+# The address the ERP folder is shared with (Viewer), as `crm erp-drive account` names it (no database): ERP_DRIVE_SA
+# when set (erp.env), else the role-less g9-crm-drive@<project> that bootstrap made - the VM only mints its Drive
+# tokens. Nothing when it does not answer with a service account's address (its reason goes to the terminal).
+drive_sa() {
+  local sa
+  sa="$(crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" -- erp-drive account || true)"
+  sa="${sa%%$'\n'*}"
+  if [[ "$sa" =~ $SA_EMAIL_RE ]]; then printf '%s' "$sa"; fi
+}
+
+# $ETC_DIR/auto-search.env (0644 root, kept across setup runs): CRM_AUTO_SEARCH=on|off - kit 0.12.10 (PRD §3 D36): the
+# bridge searches each new customer inquiry (of the last 3 days, without a stored search) by itself and stores it as the
+# inquiry's search (actor crm:auto) unless it reads off (cloud/bridge.ts autoSearchFromEnv - any case, spaces around);
+# nothing is sent - a person still picks, offers and approves. No file = on.
+auto_search_value() {
+  local v=""
+  if [ -r "$ETC_DIR/auto-search.env" ]; then v="$(sed -n 's/^CRM_AUTO_SEARCH=//p' "$ETC_DIR/auto-search.env" | tail -n 1)"; fi
+  printf '%s' "$v"
+}
+auto_search_on() {
+  local v
+  v="$(auto_search_value | tr '[:upper:]' '[:lower:]')"; v="${v//[[:space:]]/}"
+  [ "$v" != off ]
+}
+auto_search_write() {
+  install -d -m 755 "$ETC_DIR"
+  printf '# G9 CRM — 새 문의 자동 탐색, written by sudo g9crm search auto on|off (setup keeps it)\nCRM_AUTO_SEARCH=%s\n' "$1" > "$ETC_DIR/auto-search.env.new"
+  chmod 644 "$ETC_DIR/auto-search.env.new"; mv -f "$ETC_DIR/auto-search.env.new" "$ETC_DIR/auto-search.env"
+}
+# search auto [on|off]: without an argument the state; on | off written and the bridge restarted
+auto_search() {
+  case "$#:${1:-}" in
+    0:)
+      if auto_search_on; then
+        echo "새 문의 자동 탐색: 켜짐 — 고객 문의(최근 3일 · 저장한 검색 없음)가 들어오면 다음 동기화에서 그 조건으로 AAA 검색을 돌려 문의의 검색으로 저장합니다(한 번에 2건 · 실패하면 10분 뒤 다시, 모두 3번). 대화 화면에 추천 차량이 뜨고, 사람이 골라 [차량 제시] → 발송 승인 → 마킹 · 추적 — 보내는 것은 없음"
+        echo "끄기: sudo g9crm search auto off ([탐색] 단추는 그대로)"
+      else
+        echo "새 문의 자동 탐색: 꺼짐(CRM_AUTO_SEARCH=off) — 문의마다 대화 화면의 [탐색] 으로 검색합니다"
+        echo "켜기: sudo g9crm search auto on"
+      fi ;;
+    1:on)
+      auto_search_write on
+      echo "새 문의 자동 탐색을 켰습니다(CRM_AUTO_SEARCH=on) — 다음 동기화부터 최근 3일 문의 중 검색이 없는 것을 차례로 검색해 저장합니다"
+      restart_enabled g9-crm-sync ;;
+    1:off)
+      auto_search_write off
+      echo "새 문의 자동 탐색을 껐습니다(CRM_AUTO_SEARCH=off) — 이미 저장한 검색 · 추천은 그대로입니다"
+      restart_enabled g9-crm-sync ;;
+    *) echo "sudo g9crm search auto [on|off]"; exit 2 ;;
+  esac
+}
+
+erp_usage() { echo "sudo g9crm erp drive [<폴더 URL 또는 ID> | off] | erp import [--force] [<JSON 경로>] | erp auto [on|off] | erp feed|ack|link|unlink|status …"; }
+
+# $ETC_DIR/erp-auto.env (0644 root, kept across setup runs): CRM_ERP_AUTO_STAGE=on|off - kit 0.12.9 (PRD §3 D35, Q165):
+# the bridge links an open deal to its ERP document (one that alone matches a car its inquiry offered) and moves it by
+# the ERP's facts, forward only, unless it reads off (erp/deal-stages.ts - any case, spaces around); off, the ERP facts
+# are suggestions as in kit 0.12.8. No file = on.
+erp_auto_value() {
+  local v=""
+  if [ -r "$ETC_DIR/erp-auto.env" ]; then v="$(sed -n 's/^CRM_ERP_AUTO_STAGE=//p' "$ETC_DIR/erp-auto.env" | tail -n 1)"; fi
+  printf '%s' "$v"
+}
+erp_auto_on() {
+  local v
+  v="$(erp_auto_value | tr '[:upper:]' '[:lower:]')"; v="${v//[[:space:]]/}"
+  [ "$v" != off ]
+}
+erp_auto_write() {
+  install -d -m 755 "$ETC_DIR"
+  printf '# G9 CRM — ERP 거래 단계 자동 이동, written by sudo g9crm erp auto on|off (setup keeps it)\nCRM_ERP_AUTO_STAGE=%s\n' "$1" > "$ETC_DIR/erp-auto.env.new"
+  chmod 644 "$ETC_DIR/erp-auto.env.new"; mv -f "$ETC_DIR/erp-auto.env.new" "$ETC_DIR/erp-auto.env"
+}
+# erp auto [on|off]: without an argument the state; on | off written and the bridge restarted
+erp_auto() {
+  case "$#:${1:-}" in
+    0:)
+      if erp_auto_on; then
+        echo "ERP 거래 단계: 자동 — ERP 문서에 이어진 진행 거래는 ERP 사실(P/I · 입금 · 정식 계약 · 완납 · 입고 · 선적 대기 · 출고 · 말소)대로 앞으로만 넘어가고, 그 문의에서 제시한 차와 VIN 끝 6자리가 맞는 문서가 하나면 저절로 연결됩니다 (보류 · 취소 · 완료 거래는 손으로만)"
+        echo "끄기: sudo g9crm erp auto off (ERP 사실은 제안으로만)"
+      else
+        echo "ERP 거래 단계: 제안만(CRM_ERP_AUTO_STAGE=off) — ERP 사실은 거래 상세에 제안으로 보이고 담당자가 [단계 반영]"
+        echo "켜기: sudo g9crm erp auto on"
+      fi ;;
+    1:on)
+      erp_auto_write on
+      echo "ERP 거래 단계 자동 이동을 켰습니다(CRM_ERP_AUTO_STAGE=on) — 다음 동기화부터 ERP 문서에 이어진 진행 거래가 ERP 사실대로 넘어갑니다"
+      restart_enabled g9-crm-sync ;;
+    1:off)
+      erp_auto_write off
+      echo "ERP 거래 단계 자동 이동을 껐습니다(CRM_ERP_AUTO_STAGE=off) — ERP 사실은 제안으로만 보이고, 이미 옮겨진 단계는 그대로입니다"
+      restart_enabled g9-crm-sync ;;
+    *) echo "sudo g9crm erp auto [on|off]"; exit 2 ;;
+  esac
+}
+
+# erp drive [<folder URL or ID> | off]: without an argument the folder in erp.env and the address to share it with. With
+# one: `crm erp-drive check` (Drive, no database) shows the folder and its newest close file - or why it cannot be read
+# (not shared, no such folder) -, and only a typed yes writes erp.env (0644 root) and restarts the bridge, which imports
+# on its first pass. A hand-set ERP_DRIVE_INTERVAL_MIN or ERP_DRIVE_SA in erp.env is kept only as crm takes it (5-1440
+# minutes · a service account's address) - else dropped, and said so: crm would refuse it at the bridge's start, and the
+# bridge would restart every 30 s. The check sees the kept address only; the question names the interval that applies.
+# off: erp.env removed.
+erp_drive() {
+  local id info rc=0 name yes sa old_iv="" old_sa="" interval="$ERP_INTERVAL_DEFAULT" keep_iv="" keep_sa="" notes=() n
+  case "$#:${1:-}" in
+    0:)
+      id="$(erp_folder)"; sa="$(drive_sa)"
+      if [ -n "$id" ]; then echo "ERP 마감 원장 폴더: https://drive.google.com/drive/folders/$id — 자동 읽기 켬 (끄기: sudo g9crm erp drive off)"
+      else echo "ERP 마감 원장 폴더: 없음 — 자동 읽기 꺼짐 (켜기: sudo g9crm erp drive <폴더 URL 또는 ID>)"; fi
+      echo "공유 대상(뷰어): ${sa:-알 수 없음 — Cloud Shell 의 bootstrap 요약에서 'ERP 원장 폴더 공유 대상(뷰어)' 줄을 보세요}"
+      echo "  Google Drive(웹)에서 그 폴더 › 공유 › 위 주소를 '뷰어'로 추가 — 폴더의 재고관리대장_원장_마감_YYYYMMDD.json 중 날짜가 가장 늦은 것을 읽음"
+      # the folder's Workspace may forbid sharing outside the organisation - and this address is outside it
+      echo "  공유가 막히면(회사 Workspace 의 외부 공유 제한) Workspace 관리자에게 이 주소와의 공유를 허용해 달라고 하세요"
+      return 0 ;;
+    1:off)
+      if [ -e "$ETC_DIR/erp.env" ]; then
+        rm -f "$ETC_DIR/erp.env"
+        echo "ERP 원장 자동 읽기를 껐습니다($ETC_DIR/erp.env 지움) — 다시 켜기: sudo g9crm erp drive <폴더 URL 또는 ID>"
+        restart_enabled g9-crm-sync
+      else
+        echo "ERP 원장 자동 읽기는 이미 꺼져 있습니다 — 켜기: sudo g9crm erp drive <폴더 URL 또는 ID>"
+      fi
+      return 0 ;;
+    1:*) ;;
+    *) erp_usage; exit 2 ;;
+  esac
+  id="$(drive_folder_id "$1")"
+  if [ -z "$id" ]; then
+    echo "Google Drive 폴더 주소나 ID 가 아닙니다 — drive.google.com 에서 ERP 마감 원장 폴더를 열었을 때의 주소"
+    echo "  (https://drive.google.com/drive/folders/<ID>) 또는 그 ID 를 주세요. PC 의 G: 드라이브 경로는 안 됩니다. 바꾼 것 없음"
+    exit 2
+  fi
+  # the hand-set values (the last line of each, as systemd reads the file)
+  if [ -r "$ETC_DIR/erp.env" ]; then
+    old_iv="$(sed -n 's/^ERP_DRIVE_INTERVAL_MIN=//p' "$ETC_DIR/erp.env" | tail -n 1)"
+    old_sa="$(sed -n 's/^ERP_DRIVE_SA=//p' "$ETC_DIR/erp.env" | tail -n 1)"
+  fi
+  if [ -n "$old_iv" ]; then
+    if [[ "$old_iv" =~ ^[0-9]{1,4}$ ]] && [ "$((10#$old_iv))" -ge 5 ] && [ "$((10#$old_iv))" -le 1440 ]; then
+      interval="$((10#$old_iv))"; keep_iv="ERP_DRIVE_INTERVAL_MIN=$interval"
+    else
+      old_iv="${old_iv//[[:cntrl:]]/?}"
+      notes+=("erp.env 의 ERP_DRIVE_INTERVAL_MIN=${old_iv:0:40} 은(는) 5~1440(분)이 아니라 빼고 기본 ${ERP_INTERVAL_DEFAULT}분으로 합니다")
+    fi
+  fi
+  if [ -n "$old_sa" ]; then
+    if [[ "$old_sa" =~ $SA_EMAIL_RE ]]; then keep_sa="$old_sa"
+    else
+      old_sa="${old_sa//[[:cntrl:]]/?}"
+      notes+=("erp.env 의 ERP_DRIVE_SA=${old_sa:0:120} 은(는) 서비스 계정 주소가 아니라 빼고 기본 계정(g9-crm-drive)으로 합니다")
+    fi
+  fi
+  echo "폴더를 확인합니다(Google Drive 읽기 전용): $id"
+  info="$(if [ -n "$keep_sa" ]; then export ERP_DRIVE_SA="$keep_sa"; fi
+          crm_with "$ETC_DIR/crm.env" -- erp-drive check --folder "$id")" || rc=$?
+  [ -z "$info" ] || printf '%s\n' "$info"
+  if [ "$rc" -ne 0 ] || [[ "$info" != "폴더: "* ]]; then
+    echo "이 폴더를 읽지 못했습니다(위 메시지) — 바꾼 것 없음. 공유 대상 주소: sudo g9crm erp drive"
+    exit "$(( rc ? rc : 1 ))"
+  fi
+  name="${info%%$'\n'*}"; name="${name#폴더: }"; name="${name//[[:cntrl:]]/ }"; name="${name:0:120}"
+  for n in "${notes[@]}"; do echo "$n"; done
+  echo "이 폴더($name)를 ERP 마감 원장 폴더로 씁니까? ${interval}분마다 최신 마감 원장에서 바이어 · 계약 · 대차만 CRM 에 들입니다 (yes 입력)"
+  read -r -p "> " yes || true
+  if [ "$yes" != yes ]; then echo "그만뒀습니다 — 바꾼 것 없음"; exit 2; fi
+  install -d -m 755 "$ETC_DIR"
+  { printf '# G9 CRM — ERP 마감 원장 폴더(Google Drive), written by sudo g9crm erp drive (setup keeps it)\nERP_DRIVE_FOLDER=%s\n' "$id"
+    [ -z "$keep_iv" ] || printf '%s\n' "$keep_iv"
+    [ -z "$keep_sa" ] || printf 'ERP_DRIVE_SA=%s\n' "$keep_sa"; } > "$ETC_DIR/erp.env.new"
+  chmod 644 "$ETC_DIR/erp.env.new"; mv -f "$ETC_DIR/erp.env.new" "$ETC_DIR/erp.env"
+  echo "저장했습니다($ETC_DIR/erp.env)."
+  restart_enabled g9-crm-sync
+  echo "첫 불러오기는 1분 안에 돕니다 — 바로: sudo g9crm erp import · 결과: sudo g9crm status 의 [ERP 원장]"
+}
+
+# erp import [--force] [<path>]: `crm erp-import` now - from the Drive folder (erp.env), or from a JSON file on the VM.
+# crm runs as $RUN_AS, which cannot read a file in someone's home folder: the file is copied under its own name (the
+# import records it and reads the close date from it) into a folder only root and that account read, in memory (/run is
+# tmpfs), and removed right after - also on Ctrl+C (the EXIT trap names a global: a function's locals are gone by then).
+# The copy stops one byte past crm's cap (64 MiB), and its size decides - never a stat of the path, which a link (to a
+# larger file) or a file that grows or is swapped after the check would get past.
+ERP_IMPORT_TMP=""
+ERP_IMPORT_MAX=67108864
+erp_import() {
+  local args=() path="" name size gid rc=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --force) args+=(--force) ;;
+      -*) erp_usage; exit 2 ;;
+      *) if [ -n "$path" ]; then erp_usage; exit 2; fi; path="$1" ;;
+    esac
+    shift
+  done
+  if [ -z "$path" ]; then
+    if [ -z "$(erp_folder)" ]; then
+      echo "ERP 원장 폴더가 없습니다 — sudo g9crm erp drive <폴더 URL 또는 ID> (파일로: sudo g9crm erp import <JSON 경로>)"; exit 1
+    fi
+    crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$CREDS/db.env" -- erp-import "${args[@]}"
+    return
+  fi
+  if [ ! -f "$path" ] || [ ! -r "$path" ]; then echo "읽을 수 있는 파일이 아닙니다: ${path//[[:cntrl:]]/?} — 바꾼 것 없음"; exit 2; fi
+  name="${path##*/}"
+  if ! [[ "$name" =~ ^[^[:cntrl:]]{1,195}\.[Jj][Ss][Oo][Nn]$ ]]; then echo "ERP 원장 JSON 파일(이름이 .json 으로 끝남)이 아닙니다: ${name//[[:cntrl:]]/?} — 바꾼 것 없음"; exit 2; fi
+  gid="$(id -g "$RUN_AS")"
+  ERP_IMPORT_TMP="$(mktemp -d "$IMPORT_DIR/g9crm-erp-import.XXXXXX")"
+  trap 'rm -rf -- "$ERP_IMPORT_TMP"' EXIT
+  chgrp "$gid" "$ERP_IMPORT_TMP"; chmod 750 "$ERP_IMPORT_TMP"
+  if ! ( umask 077; head -c "$((ERP_IMPORT_MAX + 1))" -- "$path" > "$ERP_IMPORT_TMP/$name" ); then
+    echo "파일을 복사하지 못했습니다(위 메시지) — 불러오지 않았습니다"; exit 2
+  fi
+  size="$(stat -c %s -- "$ERP_IMPORT_TMP/$name")"
+  if [ "$size" -gt "$ERP_IMPORT_MAX" ]; then echo "파일이 64MB 를 넘습니다 — 불러오지 않았습니다"; exit 2; fi
+  chgrp "$gid" "$ERP_IMPORT_TMP/$name"; chmod 640 "$ERP_IMPORT_TMP/$name"
+  crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$CREDS/db.env" -- erp-import --file "$ERP_IMPORT_TMP/$name" "${args[@]}" || rc=$?
+  rm -rf -- "$ERP_IMPORT_TMP"; trap - EXIT
+  if [ "$rc" -eq 0 ]; then echo "원본 JSON 은 원가 · 이익까지 든 ERP 자료입니다 — 이 VM 에 둘 까닭이 없으면 지우세요"; fi
+  return "$rc"
+}
+
+templates_usage() { echo "sudo g9crm templates [list [--all]] | templates seed | templates approve <Txx|all> | templates retire <Txx>"; }
+
+# Who decides for `templates approve|retire` (crm records the name with the decision): typed in plain view, spaces at
+# both ends dropped; empty, a control character or the end of input stops here with exit 2 and nothing changed. crm
+# checks the rest (at most 80 characters).
+ask_decider() {  # ask_decider <var> <prompt>
+  local __v
+  read -r -p "$2: " __v || true
+  __v="${__v#"${__v%%[![:space:]]*}"}"; __v="${__v%"${__v##*[![:space:]]}"}"
+  if [ -z "$__v" ] || [[ "$__v" =~ [[:cntrl:]] ]]; then echo "이름이 없어 그만뒀습니다 — 바꾼 것 없음"; exit 2; fi
+  printf -v "$1" '%s' "$__v"
+}
+
+# templates [list [--all] | seed | approve <Txx|all> | retire <Txx>] (kit 0.12.0, 정형 문구): `crm templates …` on the
+# database only (crm.env and db.env). The type is checked here first (T and two digits - approve also takes all), then
+# approve and retire ask who decides and pass the name on (--by=<name>). Nothing is sent by any of them.
+templates_cmd() {
+  local sub="${1:-list}" target by=""
+  case "$#:$sub" in
+    0:list|1:list) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- templates list ;;
+    2:list)
+      [ "$2" = --all ] || { templates_usage; exit 2; }
+      crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- templates list --all ;;
+    1:seed) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- templates seed ;;
+    2:approve|2:retire)
+      target="$2"
+      if [ "$sub" = approve ] && [ "${target,,}" = all ]; then target=all
+      else
+        target="${target^^}"
+        if ! [[ "$target" =~ ^T[0-9]{2}$ ]]; then
+          if [ "$sub" = approve ]; then echo "유형은 T01 처럼 T 와 숫자 두 자리(또는 all)입니다 — sudo g9crm templates 에 나옴"
+          else echo "유형은 T01 처럼 T 와 숫자 두 자리입니다 — sudo g9crm templates 에 나옴"; fi
+          exit 2
+        fi
+      fi
+      if [ "$sub" = approve ]; then
+        echo "정형 문구 승인: ${target/#all/승인 대기인 모든 유형} — 승인하면 화면의 [정형 문구]에서 고를 수 있습니다(보내기는 지금처럼 발송 승인을 거침)."
+        echo "  문구(ko · en)와 변수는 먼저 sudo g9crm templates 로 읽으세요. 그만두기: 빈 줄 Enter 또는 Ctrl+C"
+        ask_decider by "승인하는 사람 이름(승인 기록에 남음)"
+      else
+        echo "정형 문구 사용 중지: $target — 다시 쓸 때까지(sudo g9crm templates approve $target) 화면의 [정형 문구]에서 빠집니다(이미 만든 초안의 문구는 그대로). 그만두기: 빈 줄 Enter 또는 Ctrl+C"
+        ask_decider by "결정하는 사람 이름(기록에 남음)"
+      fi
+      # one argument --by=<name>: a typed name may start with '-' (as a separate argument crm's parser refuses it)
+      crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- templates "$sub" "$target" "--by=$by" ;;
+    *) templates_usage; exit 2 ;;
+  esac
+}
+
+# tests: `G9CRM_LIB=1 source cloud/g9crm` defines the functions above and stops here
+if [ "${G9CRM_LIB:-0}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
+if [ "$(id -u)" -ne 0 ]; then echo "sudo g9crm $* 로 실행하세요"; exit 1; fi
+
+case "${1:-}" in
+  status)
+    for u in postgresql $UNITS caddy; do
+      [ "$u" = caddy ] && ! command -v caddy >/dev/null && continue
+      printf '%-20s %-9s %s\n' "$u" "$(systemctl is-active "$u" 2>/dev/null || true)" "$(systemctl is-enabled "$u" 2>/dev/null || true)"
+    done
+    echo; echo "[버킷] $(setting CRM_BUCKET)"
+    echo "[승인자] $(setting CRM_CLOUD_APPROVERS | tr ',' ' ')"
+    AAA="$(setting CRM_AAA_NORM_BUCKET)"
+    mq_status
+    round_status
+    if [ -n "$AAA" ]; then echo "[AAA norm/] 시험 대역${MQ_ON:+(MQ 가 답하지 못할 때 대신)} — gs://$AAA/norm/ 읽기 (문장 임베딩 아님 · 발송 없음)"
+    elif [ -z "$MQ_ON" ]; then echo "[AAA 검색] 연결 전 — 문의 해석과 보낼 X2 요청만 (켜기: Cloud Shell 에서 AAA_NORM_BUCKET=<버킷> 을 붙여 bootstrap)"; fi
+    if auto_search_on; then echo "  새 문의 자동 탐색: 켜짐 — 들어온 문의를 그 조건으로 검색해 저장 · 추천만, 보내는 것 없음 (끄기: sudo g9crm search auto off)"
+    else echo "  새 문의 자동 탐색: 꺼짐(CRM_AUTO_SEARCH=off — 켜기: sudo g9crm search auto on)"; fi
+    X5="$(setting CRM_X5_URL)"
+    if [ -n "$X5" ]; then
+      echo "[X5 출품 조회] $X5/x5/lots · 마지막 성공 $(kst "$(jq -r '.x5.last_ok_at // empty' "$STATUS_FILE" 2>/dev/null || true)") (확인: sudo g9crm x5-check)"
+      E5="$(jq -r '.x5.last_error // empty' "$STATUS_FILE" 2>/dev/null || true)"; [ -z "$E5" ] || echo "  최근 오류: $E5"
+    else echo "[X5 출품 조회] 꺼짐 (켜기: Cloud Shell 에서 AAA_VM=g9-collector 를 붙여 bootstrap)"; fi
+    if web_posts_on; then
+      WURL="$(env_value "$CREDS/web.env" CRM_WEB_FUNCTIONS_URL)"; WMODE="$(env_value "$CREDS/web.env" CRM_WEB_POSTS_APPROVAL)"
+      echo "[웹 게시 인계] 켜짐 — ${WURL#https://} · site g9-promo · 승인 방식 ${WMODE:-crm} (sudo g9crm web-approval) · 결과는 건수만"
+    elif [ -s "$CREDS/web.env" ]; then echo "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm web-posts on (웹 함수 연결은 있음 — STUDIO 사진 페이지 승인은 그대로)"
+    else echo "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm cred set web → sudo g9crm web-posts on"; fi
+    studio_status
+    stage_status
+    echo "[발송] WA_SEND_ENABLED=$(setting WA_SEND_ENABLED) · TG_SEND_ENABLED=$(tg_send_value) (false = 아무것도 보내지 않음)"
+    echo "  Telegram 승인 뒤 보내기 전 취소 창 $(send_delay_label) (CRM_SEND_DELAY_SECONDS — sudo g9crm tg send delay <초>)"
+    web_status
+    webhook_status
+    link_status
+    tg_webhook_status
+    tg_link_status
+    tg_user_status
+    erp_status
+    erp_ledger_status
+    templates_status
+    echo; echo "[자격 증명]"; cred_status | sed 's/^/  /'
+    # the last pass line (cloud-sync requests=… or error=…), not whatever the same process logged after it (web API · thumbs · ERP)
+    echo; echo "[마지막 동기화] $(journalctl -u g9-crm-sync -n 400 -o cat --no-pager 2>/dev/null | grep -E '^cloud-sync (requests|error)=' | tail -n 1 || true)"
+    echo "[키트] $(cat "$CRM_ROOT/.kit_version" 2>/dev/null || echo 기록 없음) · Node $("$NODE_PREFIX/node/bin/node" -v 2>/dev/null || echo 없음)"
+    ;;
+  log)
+    case "${2:-}" in
+      "") exec journalctl -u 'g9-crm-*' -f -n 50 --no-pager ;;
+      admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage|kakao-webhook) exec journalctl -u "g9-crm-$2" -f -n 50 --no-pager ;;
+      caddy) exec journalctl -u caddy -f -n 50 --no-pager ;;
+      *) echo "sudo g9crm log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage|kakao-webhook|caddy]"; exit 2 ;;
+    esac ;;
+  restart)
+    for u in $UNITS; do systemctl is-enabled --quiet "$u" 2>/dev/null && systemctl restart "$u" && echo "다시 시작: $u"; done; true ;;
+  cred)
+    case "${2:-} ${3:-}" in
+      "status "*) cred_status ;;
+      "set anthropic")
+        ask KEY "회사 Claude API 키 붙여넣기(화면에 표시되지 않음)" '^sk-ant-[A-Za-z0-9_-]{20,}$' "sk-ant- 로 시작"
+        write_secret_env "$CREDS/anthropic.env" "ANTHROPIC_API_KEY=$KEY"
+        unset KEY
+        echo "저장했습니다. 키 지문(SHA-256)을 고정합니다:"
+        crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/anthropic.env" -- llm-pin --env ANTHROPIC_API_KEY --save
+        for u in g9-crm-admin g9-crm-wa-worker g9-crm-tg-worker; do systemctl is-enabled --quiet "$u" 2>/dev/null && systemctl restart "$u"; done
+        # kit 0.12.6: the message stage service runs once the key is there (stages off pauses its reading)
+        { systemctl enable g9-crm-stage >/dev/null 2>&1 && systemctl restart g9-crm-stage && echo "g9-crm-stage 켬 (메시지 단계 — 읽기 $(stage_label) · 하루 상한 $(stage_max))"; } || true ;;
+      "set wa-hook")
+        [ -s "$CREDS/ingest-db.env" ] || { echo "웹훅 DB 계정(ingest-db.env)이 없습니다 — Cloud Shell 에서 bootstrap 을 다시 실행하세요(키트 0.8.0 설치). 저장하지 않았습니다."; exit 1; }
+        echo "WhatsApp 앱 시크릿 · 웹훅 확인 토큰을 차례로 붙여넣으세요 — 화면에 표시되지 않습니다."
+        ask S1 "앱 시크릿(App Secret — Meta 앱 › 설정 › 기본 설정)" '^[A-Za-z0-9]{16,128}$' "영문·숫자 16자 이상"
+        ask S2 "웹훅 확인 토큰(Verify Token — 직접 정한 값, Meta 의 콜백 설정에도 같은 값)" '^[A-Za-z0-9._~-]{16,128}$' "영문·숫자·._~- 16자 이상"
+        write_secret_env "$CREDS/wa-hook.env" "WA_APP_SECRET=$S1" "WA_WEBHOOK_VERIFY_TOKEN=$S2"
+        unset S1 S2
+        echo "저장했습니다."
+        start_wa_units
+        URL="$(setting CRM_PUBLIC_URL)"
+        if [ -n "$URL" ]; then echo "확인: $URL/webhooks/whatsapp 를 브라우저로 열면 403 이 정상(수신기 동작) · 다음: sudo g9crm wa app <앱 ID> <설정 ID>"
+        else echo "웹훅이 꺼져 있습니다 — Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap 을 다시 실행하세요"; fi ;;
+      "set wa")
+        echo "(수동 입력 — 보통은 sudo g9crm wa connect 가 계정 ID · 토큰을 저장합니다)"
+        echo "WhatsApp(Meta) 값 5개를 차례로 붙여넣으세요 — 화면에 표시되지 않습니다. 발송은 꺼진 채입니다(WA_SEND_ENABLED=false)."
+        ask S1 "앱 시크릿(App Secret)" '^[A-Za-z0-9]{16,128}$' "영문·숫자 16자 이상"
+        ask S2 "웹훅 확인 토큰(Verify Token, 직접 정한 값)" '^[A-Za-z0-9._~-]{16,128}$' "영문·숫자·._~- 16자 이상"
+        ask S3 "전화번호 ID(Phone number ID)" '^[0-9]{5,25}$' "숫자"
+        ask S4 "WhatsApp 비즈니스 계정 ID(WABA ID)" '^[0-9]{5,25}$' "숫자"
+        ask S5 "접근 토큰(Access Token)" '^[A-Za-z0-9._|-]{20,1024}$' "영문·숫자 20자 이상"
+        install -d -m 700 "$CREDS"
+        write_secret_env "$CREDS/wa-hook.env" "WA_APP_SECRET=$S1" "WA_WEBHOOK_VERIFY_TOKEN=$S2"
+        write_secret_env "$CREDS/wa-token.env" "WA_ACCESS_TOKEN=$S5"
+        write_secret_env "$CREDS/wa-ids.env" "WA_WABA_ID=$S4" "WA_PHONE_NUMBER_ID=$S3"
+        unset S1 S2 S3 S4 S5
+        echo "저장했습니다(wa-hook.env · wa-ids.env · wa-token.env)."
+        start_wa_units
+        echo "확인: sudo g9crm status · sudo g9crm wa status" ;;
+      "set telegram")
+        [ -s "$CREDS/tg-ingest-db.env" ] || { echo "Telegram 웹훅 DB 계정(tg-ingest-db.env)이 없습니다 — Cloud Shell 에서 bootstrap 을 다시 실행하세요(키트 0.9.0 설치). 저장하지 않았습니다."; exit 1; }
+        echo "Telegram 봇 토큰을 붙여넣으세요 — 화면에 표시되지 않습니다. 저장하기 전에 그 토큰의 봇을 보여 드립니다."
+        echo "웹훅 비밀 값은 이 명령이 새로 만듭니다(표시하지 않음)."
+        echo "주의: 경매 분석(g9-collector)의 알림 봇(sudo g9 cred set telegram 에 넣은 봇)은 안 됩니다 — 그 봇은 getUpdates 로"
+        echo "  받고 있어, 웹훅을 걸면 오토벨 주소 받기가 멈추고 그 봇의 대화가 CRM 으로 들어옵니다. 다른 프로그램이 쓰지 않는"
+        echo "  봇이나 @BotFather 에서 새로 만든 봇(/newbot)을 쓰세요."
+        ask BOT_TOKEN "봇 토큰(@BotFather 가 준 숫자:영문 값)" '^[0-9]{5,16}:[A-Za-z0-9_-]{30,64}$' "숫자:영문·숫자 30자 이상"
+        # Which bot the token belongs to, BEFORE anything is saved: crm tg-botinfo (getMe · getWebhookInfo) with the
+        # typed token in the environment of that one run only — never a file, never an argument. Its first line is
+        # "봇 @<username> (표시 이름 …) · Business Mode … · 웹훅: …"; a refused token or no answer: nothing is saved.
+        RC=0; INFO="$(export TG_BOT_TOKEN="$BOT_TOKEN"; crm_with "$ETC_DIR/crm.env" -- tg-botinfo)" || RC=$?
+        [ -z "$INFO" ] || printf '%s\n' "$INFO"
+        BOT_NAME="${INFO%%$'\n'*}"; BOT_NAME="${BOT_NAME#봇 @}"; BOT_NAME="${BOT_NAME%% *}"
+        if [ "$RC" -ne 0 ] || [[ "$INFO" != "봇 @"* ]] || ! [[ "$BOT_NAME" =~ ^[A-Za-z0-9_]{1,64}$ ]]; then
+          unset BOT_TOKEN; echo "이 토큰의 봇을 확인하지 못했습니다(위 메시지) — 저장하지 않았습니다."; exit 2
+        fi
+        echo "이 봇(@$BOT_NAME)을 CRM Telegram 수신에 씁니까? 경매 분석 알림 봇이면 안 됩니다 (yes 입력)"
+        read -r -p "> " YES || true
+        if [ "$YES" != yes ]; then unset BOT_TOKEN; echo "그만뒀습니다 — 저장하지 않았습니다."; exit 2; fi
+        SECRET="$(openssl rand -hex 32)"
+        [[ "$SECRET" =~ ^[0-9a-f]{64}$ ]] || { unset BOT_TOKEN SECRET; echo "웹훅 비밀 값을 만들지 못했습니다(openssl) — 저장하지 않았습니다."; exit 1; }
+        write_secret_env "$CREDS/tg-token.env" "TG_BOT_TOKEN=$BOT_TOKEN"
+        write_secret_env "$CREDS/tg-hook.env" "TG_WEBHOOK_SECRET=$SECRET"
+        unset BOT_TOKEN SECRET
+        echo "저장했습니다(tg-token.env · tg-hook.env — 값은 표시하지 않음)."
+        start_tg_units
+        # a new secret works only once setWebhook carries it: register now when Telegram can reach the receiver
+        if WHY="$(tg_webhook_ready)"; then
+          echo "웹훅을 등록합니다(sudo g9crm tg webhook):"
+          RC=0; tg_set_webhook || RC=$?
+          if [ "$RC" -ne 0 ]; then echo "웹훅 등록이 끝나지 않았습니다(위 메시지) — 고친 뒤 sudo g9crm tg webhook"; exit "$RC"; fi
+        else
+          echo "웹훅은 아직 등록하지 않았습니다 — $WHY"
+          echo "다음: 그 뒤 sudo g9crm tg webhook (새 비밀 값은 등록해야 맞습니다 — 그 전에 Telegram 이 보내는 것은 거절됨)"
+        fi ;;
+      "set kakao")
+        [ -s "$CREDS/kakao-ingest-db.env" ] || { echo "카카오톡 웹훅 DB 계정(kakao-ingest-db.env)이 없습니다 — Cloud Shell 에서 bootstrap 을 다시 실행하세요. 저장하지 않았습니다."; exit 1; }
+        SECRET="$(openssl rand -hex 32)"
+        [[ "$SECRET" =~ ^[0-9a-f]{64}$ ]] || { unset SECRET; echo "웹훅 비밀 값을 만들지 못했습니다(openssl) — 저장하지 않았습니다."; exit 1; }
+        write_secret_env "$CREDS/kakao-hook.env" "KAKAO_WEBHOOK_SECRET=$SECRET"
+        echo "저장했습니다(kakao-hook.env). 전에 쓰던 비밀 값은 이제 거절됩니다."
+        systemctl enable g9-crm-kakao-webhook >/dev/null 2>&1
+        systemctl restart g9-crm-kakao-webhook
+        echo "카카오톡 웹훅 다시 시작 (127.0.0.1:8795 — 비밀 값이 맞는 JSON 만 보관 · 받기만)"
+        URL="$(setting CRM_PUBLIC_URL)"
+        echo "보내는 쪽(상담톡 딜러사 웹훅 설정)에 아래 둘 중 하나로 넣으세요 — 이 값은 지금 한 번만 보여 줍니다:"
+        if [ -n "$URL" ]; then echo "  주소: $URL/webhooks/kakao?token=$SECRET"
+        else echo "  주소: <공개 주소>/webhooks/kakao?token=$SECRET  (공개 주소가 없습니다 — Cloud Shell 에서 WEBHOOK_MODE 를 붙여 bootstrap 을 다시 실행)"; fi
+        echo "  또는 주소 …/webhooks/kakao + 헤더 X-Kakao-Webhook-Secret: $SECRET"
+        unset SECRET ;;
+      "set tg-user") tg_user_set ;;
+      "clear tg-user") tg_user_clear ;;
+      "set studio-key") studio_key_set ;;
+      "clear studio-key") studio_key_clear ;;
+      "set web")
+        echo "웹 플랫폼(Firebase 함수) 값 2개를 차례로 붙여넣으세요 — 화면에 표시되지 않습니다. 발송은 꺼진 채입니다(WA_SEND_ENABLED=false)."
+        echo "(비밀 값은 화면에 띄우지 말고 파이프로: { echo <함수 주소>; gcloud secrets versions access latest --secret CRM_WEBHOOK_SECRET --project <p>; } | sudo g9crm cred set web)"
+        ask U "웹 함수 주소 (https://asia-northeast3-<프로젝트>.cloudfunctions.net)" '^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$' "https:// 로 시작하는 주소"
+        ask S "CRM_WEBHOOK_SECRET (웹 쪽 Secret Manager 와 같은 값)" '^[A-Za-z0-9._~+/=-]{32,256}$' "32자 이상"
+        U="${U%/}"
+        M="$(env_value "$CREDS/web.env" CRM_WEB_POSTS_APPROVAL)"; [[ "$M" =~ ^(crm|web-key)$ ]] || M=crm
+        install -d -m 700 -o root -g root "$CREDS"
+        write_web_env "$U" "$S" "$M"
+        unset S
+        echo "저장했습니다 — ${U#https://} · 관리 화면 '웹 시안'의 STUDIO 사진 페이지 승인(승인키)을 이 값으로 합니다 — 확인: sudo g9crm status 의 [STUDIO]"
+        if web_posts_on; then echo "웹 게시 인계: 켜짐(그대로) — 승인 방식 $M · 확인: sudo g9crm web-sync"
+        else echo "웹 게시 인계(웹이 공개한 WhatsApp 게시 → CRM 발송 승인 대기열)는 꺼진 채입니다 — 쓸 때만 sudo g9crm web-posts on (설치를 다시 해도 그대로)"; fi
+        echo "(outbox=HTTP 401 이면 웹 쪽 비밀 값 끝에 줄바꿈이 있는 것 — 웹은 openssl rand -hex 32 | tr -d '\\n' 로 만들어야 합니다, README 웹 게시 인계 장)" ;;
+      "import-mq "*)
+        J="$(head -c 65536)"
+        jq -e 'type == "object" and (.user|type) == "string" and (.password|type) == "string" and (.host|type) == "string" and (.port|type) == "number" and (.ca_pem|type) == "string"' >/dev/null 2>&1 <<<"$J" \
+          || { echo "MQ 접속 정보 형식이 아닙니다 — 저장하지 않았습니다." >&2; exit 2; }
+        U="$(jq -r .user <<<"$J")"; P="$(jq -r .password <<<"$J")"; H="$(jq -r .host <<<"$J")"; N="$(jq -r .port <<<"$J")"
+        [[ "$U" =~ ^[a-z][a-z0-9_-]{0,31}$ && "$P" =~ ^[A-Za-z0-9_-]{20,128}$ && "$H" =~ ^[a-z0-9.-]{1,253}$ && "$N" =~ ^[0-9]{2,5}$ ]] \
+          || { echo "MQ 접속 정보 값이 이상합니다 — 저장하지 않았습니다." >&2; exit 2; }
+        # the CRM VM holds the crm account only (aaa belongs on the collector VM, studio on the STUDIO VM)
+        [ "$U" = crm ] || { echo "CRM VM 에는 crm 계정 정보만 넣습니다(sudo g9mq cred export crm) — 저장하지 않았습니다." >&2; exit 2; }
+        HAS_STUDIO=0; jq -e '(.vhosts // []) | index("/studio") != null' >/dev/null 2>&1 <<<"$J" && HAS_STUDIO=1
+        CA="$(mktemp)"; jq -r .ca_pem <<<"$J" > "$CA"; unset J
+        openssl x509 -noout -in "$CA" 2>/dev/null || { rm -f "$CA"; echo "CA 인증서를 읽지 못했습니다 — 저장하지 않았습니다." >&2; exit 2; }
+        install -d -m 755 "$ETC_DIR"; install -m 644 "$CA" "$ETC_DIR/mq-ca.pem"; rm -f "$CA"
+        install -d -m 700 -o root -g root "$CREDS"
+        write_secret_env "$CREDS/mq.env" "CRM_AMQP_URL=amqps://$U:$P@$H:$N/%2Fvector" "CRM_AMQP_URL_CRM=amqps://$U:$P@$H:$N/%2Fcrm" \
+          "CRM_STUDIO_AMQP_URL=amqps://$U:$P@$H:$N/%2Fstudio" "CRM_AMQP_CA=$ETC_DIR/mq-ca.pem"
+        unset P
+        echo "MQ 접속 정보를 저장했습니다: amqps://$H:$N (/vector · /crm · /studio, 계정 $U — 비밀번호는 표시하지 않음)"
+        [ "$HAS_STUDIO" = 1 ] || echo "주의: 이 접속 정보의 vhost 목록에 /studio 가 없습니다 — MQ VM 이 키트 0.11.0 전 판입니다(bootstrap.sh 를 다시 실행하면 MQ 설치부터 맞춤)."
+        # the services read mq.env at start: restart them so the live AAA search and the web drafts use the new values
+        if systemctl is-enabled --quiet g9-crm-sync 2>/dev/null; then systemctl restart g9-crm-sync && echo "g9-crm-sync 다시 시작 (MQ 검색 켬)"; fi
+        { systemctl enable g9-crm-studio >/dev/null 2>&1 && systemctl restart g9-crm-studio && echo "g9-crm-studio 켬 (웹 시안 — MQ /studio)"; } || true
+        if systemctl is-enabled --quiet g9-crm-admin 2>/dev/null; then systemctl restart g9-crm-admin && echo "g9-crm-admin 다시 시작 (웹 시안 요청)"; fi ;;
+      *) echo "sudo g9crm cred status | cred set anthropic | cred set wa-hook | cred set wa | cred set telegram | cred set kakao | cred set tg-user | cred clear tg-user | cred set web | cred set studio-key | cred clear studio-key | cred import-mq"; exit 2 ;;
+    esac ;;
+  wa)
+    case "${2:-}" in
+      app) shift 2; wa_app "$@" ;;
+      connect) wa_connect ;;
+      status)
+        # ids and token are optional here: before the connection the remote part says so and exits 0
+        crm_with "$ETC_DIR/crm.env" "$ETC_DIR/wa-app.env" "$CREDS/db.env" "$CREDS/wa-ids.env" "$CREDS/wa-token.env" -- wa-status --remote ;;
+      subscribe)
+        if [ ! -s "$CREDS/wa-ids.env" ] || [ ! -s "$CREDS/wa-token.env" ]; then echo "먼저 sudo g9crm wa connect (계정 ID · 접근 토큰이 없습니다)"; exit 2; fi
+        crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/wa-ids.env" "$CREDS/wa-token.env" -- wa-subscribe ;;
+      sync)
+        T="${3:-both}"
+        case "$T" in contacts|history|both) ;; *) echo "sudo g9crm wa sync [contacts|history|both]   (기본 both — 연락처 → 이력)"; exit 2 ;; esac
+        if [ ! -s "$CREDS/wa-ids.env" ] || [ ! -s "$CREDS/wa-token.env" ]; then echo "먼저 sudo g9crm wa connect (계정 ID · 접근 토큰이 없습니다)"; exit 2; fi
+        crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/wa-ids.env" "$CREDS/wa-token.env" -- wa-sync --type "$T" ;;
+      *) echo "sudo g9crm wa app <앱 ID> <설정 ID> | wa connect | wa status | wa subscribe | wa sync [contacts|history|both]"; exit 2 ;;
+    esac ;;
+  tg)
+    case "${2:-}" in
+      webhook)
+        case "$#:${3:-}" in
+          2:) tg_webhook_ready || exit 1; tg_set_webhook ;;
+          3:--force) tg_webhook_ready || exit 1; tg_set_webhook --force ;;
+          3:off)
+            # deleteWebhook (pending updates are kept): only the token — no caddy, no public URL needed
+            [ -s "$CREDS/tg-token.env" ] || { echo "봇 토큰이 없습니다(sudo g9crm cred set telegram 전) — 지울 웹훅도 없습니다"; exit 1; }
+            crm_with "$ETC_DIR/crm.env" "$CREDS/tg-token.env" -- tg-unsetwebhook
+            # no webhook left on an old address: nothing for the setup to register again
+            rm -f "$TG_PREV_MARK" ;;
+          *) echo "sudo g9crm tg webhook [--force] | tg webhook off"; exit 2 ;;
+        esac ;;
+      status)
+        [ "$#" -eq 2 ] || { echo "sudo g9crm tg status"; exit 2; }
+        # the token only for the remote part (getMe · getWebhookInfo); without it the database part alone
+        if [ -s "$CREDS/tg-token.env" ]; then crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/tg-token.env" -- tg-status --remote
+        else crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-status; fi ;;
+      allow)
+        # database only. Without an id nothing is allowed (anyone can connect the public bot to their own business
+        # account): crm lists the accounts waiting with their `sudo g9crm tg allow <ID>` / `tg deny <ID>` lines, exit 2
+        case "$#" in
+          2) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-allow ;;
+          3) [[ "$3" =~ ^[0-9]{5,20}$ ]] || { echo "sudo g9crm tg allow <사용자 ID> — 숫자 5~20자리(sudo g9crm tg status 에 나옴)"; exit 2; }
+             crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-allow --user "$3" ;;
+          *) echo "sudo g9crm tg allow <사용자 ID>   (ID 없이: 허용 대기 중인 계정과 그 명령만 보여 줌)"; exit 2 ;;
+        esac ;;
+      deny)
+        if [ "$#" -ne 3 ] || ! [[ "$3" =~ ^[0-9]{5,20}$ ]]; then echo "sudo g9crm tg deny <사용자 ID> — 숫자 5~20자리(sudo g9crm tg status 에 나옴)"; exit 2; fi
+        crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-deny --user "$3" ;;
+      media-retry)
+        # database only: attachments marked failed go back in line; the worker fetches them again (file ids stay valid)
+        [ "$#" -eq 2 ] || { echo "sudo g9crm tg media-retry"; exit 2; }
+        crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-media-retry ;;
+      user)
+        # the company account (MTProto) as its service last wrote it: database only, never the session
+        [ "$#" -eq 2 ] || { echo "sudo g9crm tg user"; exit 2; }
+        [ -s "$CREDS/tg-user.env" ] || echo "회사 Telegram 세션 없음 — sudo g9crm cred set tg-user (아래는 마지막으로 기록된 상태)"
+        crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-user-status ;;
+      contacts)
+        # database only: the service reads the account's contacts on its next pass, then the status a little later
+        [ "$#" -eq 2 ] || { echo "sudo g9crm tg contacts"; exit 2; }
+        [ -s "$CREDS/tg-user.env" ] || { echo "먼저 sudo g9crm cred set tg-user — 회사 Telegram 세션이 없습니다"; exit 1; }
+        crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-contacts-sync
+        systemctl is-active --quiet g9-crm-tg-user 2>/dev/null || echo "!! g9-crm-tg-user 가 꺼져 있습니다 — 켜지면 읽습니다 (sudo g9crm status · sudo g9crm log tg-user)"
+        echo "${TG_CONTACTS_WAIT}초 뒤 상태(다시 보기: sudo g9crm tg user):"
+        sleep "$TG_CONTACTS_WAIT"
+        crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-user-status ;;
+      send) shift 2; tg_send "$@" ;;
+      *) echo "sudo g9crm tg webhook [--force] | tg webhook off | tg status | tg allow <사용자 ID> | tg deny <사용자 ID> | tg media-retry | tg user | tg contacts | tg send [on|off] | tg send delay [<초>]"; exit 2 ;;
+    esac ;;
+  privacy) privacy_page ;;
+  erp)
+    case "${2:-}" in
+      drive) shift 2; erp_drive "$@" ;;
+      import) shift 2; erp_import "$@" ;;
+      auto) shift 2; erp_auto "$@" ;;
+      *) shift; crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- erp "$@" ;;
+    esac ;;
+  search)
+    case "${2:-}" in
+      auto) shift 2; auto_search "$@" ;;
+      *) echo "sudo g9crm search auto [on|off]"; exit 2 ;;
+    esac ;;
+  mq-check)
+    [ -s "$CREDS/mq.env" ] || { echo "MQ 접속 정보가 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하세요"; exit 1; }
+    shift; crm_with "$ETC_DIR/crm.env" "$CREDS/mq.env" -- mq-check "$@" ;;
+  x5-check)
+    shift; crm_with "$ETC_DIR/crm.env" -- x5-check "$@" ;;
+  web-approval)
+    [ -s "$CREDS/web.env" ] || { echo "웹 게시 인계가 꺼져 있습니다 — 먼저 sudo g9crm cred set web"; exit 2; }
+    U="$(env_value "$CREDS/web.env" CRM_WEB_FUNCTIONS_URL)"; M="$(env_value "$CREDS/web.env" CRM_WEB_POSTS_APPROVAL)"
+    case "${2:-}" in
+      "") echo "승인 방식: ${M:-crm} (crm = 사람이 CRM 화면에서 승인 · web-key = 웹 승인키 승인을 발송 승인으로 봄)" ;;
+      crm|web-key)
+        S="$(env_value "$CREDS/web.env" CRM_WEBHOOK_SECRET)"
+        write_web_env "$U" "$S" "$2"
+        unset S
+        echo "승인 방식을 $2 로 바꿨습니다(새로 받는 게시부터). 이미 받은 게시는 받을 때의 방식대로입니다." ;;
+      *) echo "sudo g9crm web-approval [crm|web-key]"; exit 2 ;;
+    esac ;;
+  web-posts)
+    [ -s "$CREDS/web.env" ] || { echo "웹 함수 연결이 없습니다 — 먼저 sudo g9crm cred set web"; exit 2; }
+    U="$(env_value "$CREDS/web.env" CRM_WEB_FUNCTIONS_URL)"; M="$(env_value "$CREDS/web.env" CRM_WEB_POSTS_APPROVAL)"
+    [[ "$M" =~ ^(crm|web-key)$ ]] || M=crm
+    case "$#:${2:-}" in
+      1:) if web_posts_on; then echo "웹 게시 인계: 켜짐 — 승인 방식 $M (끄기: sudo g9crm web-posts off)"
+          else echo "웹 게시 인계: 꺼짐 (켜기: sudo g9crm web-posts on — 웹이 공개한 WhatsApp 게시를 CRM 발송 승인 대기열로 받음, 발송은 꺼진 채)"; fi ;;
+      2:on|2:off)
+        S="$(env_value "$CREDS/web.env" CRM_WEBHOOK_SECRET)"
+        write_web_env "$U" "$S" "$M" "$2"
+        unset S
+        if [ "$2" = on ]; then echo "웹 게시 인계를 켰습니다 — g9-crm-web-posts · 승인 방식 $M · 확인: sudo g9crm web-sync (WhatsApp 발송은 꺼진 채 — 아무것도 보내지 않음)"
+        else echo "웹 게시 인계를 껐습니다 — g9-crm-web-posts 멈춤(설치를 다시 해도 꺼진 채). 관리 화면 '웹 시안'의 STUDIO 사진 페이지 승인은 그대로입니다"; fi ;;
+      *) echo "sudo g9crm web-posts [on|off]"; exit 2 ;;
+    esac ;;
+  web-sync)
+    [ -s "$CREDS/web.env" ] || { echo "웹 게시 인계가 꺼져 있습니다 — 먼저 sudo g9crm cred set web"; exit 2; }
+    web_posts_on || { echo "웹 게시 인계가 꺼져 있습니다 — 켜기: sudo g9crm web-posts on"; exit 2; }
+    crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/web.env" -- web-posts --once ;;
+  studio)
+    if [ "${2:-}" = pages ]; then shift 2; studio_pages "$@"
+    elif [ "$#" -gt 1 ]; then echo "sudo g9crm studio · sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수>] · sudo g9crm studio pages link [on|off]"; exit 2
+    else crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- studio status; fi ;;
+  studio-sync)
+    [ -s "$CREDS/mq.env" ] || { echo "MQ 접속 정보가 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하세요"; exit 1; }
+    crm_with "$ETC_DIR/crm.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" "$CREDS/web.env" -- studio events --once ;;
+  stages) shift; stages_cmd "$@" ;;
+  templates) shift; templates_cmd "$@" ;;
+  web)
+    case "${2:-}" in
+      "") web_check ;;
+      user)
+        case "${3:-}" in
+          list|add|off) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- web-users "${@:3}" ;;
+          *) echo "사용: sudo g9crm web user list | add <Google 이메일> <approver|staff|viewer> | off <Google 이메일>"; exit 2 ;;
+        esac ;;
+      *) echo "사용: sudo g9crm web | web user list | web user add <Google 이메일> <approver|staff|viewer> | web user off <Google 이메일>"; exit 2 ;;
+    esac ;;
+  sync) crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$ETC_DIR/erp-auto.env" "$ETC_DIR/auto-search.env" "$ETC_DIR/tg-send.env" "$ETC_DIR/send-delay.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" -- cloud-sync --once ;;
+  migrate) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- migrate ;;
+  version) echo "키트 $(cat "$CRM_ROOT/.kit_version" 2>/dev/null || echo 기록 없음) · crm $(crm_with "$ETC_DIR/crm.env" -- version 2>/dev/null || echo ?)" ;;
+  ""|-h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' ;;
+  *) echo "모르는 명령: $1 — sudo g9crm --help"; exit 2 ;;
+esac

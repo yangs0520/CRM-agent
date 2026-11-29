@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "model",
+        "class",
+        "anything",
+        "spec"
+      ]
+    },
+    "chain": {
+      "type": "string",
+      "enum": [
+        "V",
+        "G",
+        "mixed"
+      ]
+    },
+    "stage1": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "layer": {
+            "type": "string",
+            "enum": [
+              "W",
+              "D",
+              "I"
+            ]
+          },
+          "node": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "cos": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "layer",
+          "node",
+          "cos",
+          "n"
+        ]
+      }
+    },
+    "stage2": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "c_node": {
+            "type": "string"
+          },
+          "codes": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "s_c": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "c_node",
+          "codes",
+          "s_c",
+          "n"
+        ]
+      }
+    },
+    "ladder": {
+      "type": "string",
+      "enum": [
+        "I",
+        "D",
+        "W",
+        "all"
+      ]
+    },
+    "candidates": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "spec": {
+      "type": "object",
+      "properties": {
+        "sentence": {
+          "type": "string"
+        },
+        "n": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "number"
+          }
+        }
+      },
+      "required": [
+        "sentence",
+        "n"
+      ]
+    },
+    "seed": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "mode",
+    "chain",
+    "stage1",
+    "stage2",
+    "ladder",
+    "candidates"
+  ]
+}

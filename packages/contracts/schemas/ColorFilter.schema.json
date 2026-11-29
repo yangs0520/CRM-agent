@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "any_of": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "CG_WHITE",
+          "CG_BLACK",
+          "CG_GRAYSILVER",
+          "CG_CHROMATIC"
+        ]
+      }
+    },
+    "on_unknown": {
+      "default": "review",
+      "type": "string",
+      "enum": [
+        "review",
+        "exclude"
+      ]
+    }
+  },
+  "required": [
+    "any_of"
+  ]
+}

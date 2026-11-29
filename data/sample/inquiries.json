@@ -1,0 +1,1930 @@
+[
+  {
+    "inquiry_id": "Q0001",
+    "customer_id": "C001",
+    "created_at": "2026-07-16T04:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [
+      "mohave"
+    ],
+    "year_min": 2016,
+    "year_max": 2019,
+    "budget_min": null,
+    "budget_max": 36000000.0,
+    "currency": "KRW",
+    "mileage_max": 150000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 4,
+    "destination_country": "RU",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0002",
+    "customer_id": "C001",
+    "created_at": "2026-07-12T07:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [
+      "sportage"
+    ],
+    "year_min": 2017,
+    "year_max": 2020,
+    "budget_min": null,
+    "budget_max": 20100000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 2,
+    "destination_country": "RU",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0003",
+    "customer_id": "C001",
+    "created_at": "2026-07-04T18:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [],
+    "year_min": 2019,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 19800000.0,
+    "currency": "KRW",
+    "mileage_max": 120000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 4,
+    "destination_country": "RU",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0004",
+    "customer_id": "C001",
+    "created_at": "2026-04-25T21:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [
+      "sportage"
+    ],
+    "year_min": 2017,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 32700000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 1,
+    "destination_country": "RU",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0005",
+    "customer_id": "C001",
+    "created_at": "2026-07-09T14:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [],
+    "year_min": 2018,
+    "year_max": 2021,
+    "budget_min": null,
+    "budget_max": 24200000.0,
+    "currency": "KRW",
+    "mileage_max": 120000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 5,
+    "destination_country": "RU",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0006",
+    "customer_id": "C002",
+    "created_at": "2026-08-26T23:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [],
+    "year_min": 2017,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 24000000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 2,
+    "destination_country": "KZ",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0007",
+    "customer_id": "C002",
+    "created_at": "2026-06-21T16:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [],
+    "year_min": 2016,
+    "year_max": 2019,
+    "budget_min": null,
+    "budget_max": 26800000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 1,
+    "destination_country": "KZ",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0008",
+    "customer_id": "C002",
+    "created_at": "2026-09-09T19:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [
+      "sportage"
+    ],
+    "year_min": 2019,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 35800000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 1,
+    "destination_country": "KZ",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0009",
+    "customer_id": "C002",
+    "created_at": "2026-07-21T01:00:00Z",
+    "makes": [],
+    "models": [
+      "tucson"
+    ],
+    "year_min": 2020,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 23000000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 3,
+    "destination_country": "KZ",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0010",
+    "customer_id": "C002",
+    "created_at": "2026-08-17T02:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [
+      "tucson"
+    ],
+    "year_min": 2016,
+    "year_max": 2019,
+    "budget_min": null,
+    "budget_max": 25300000.0,
+    "currency": "KRW",
+    "mileage_max": 150000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 1,
+    "destination_country": "KZ",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0011",
+    "customer_id": "C003",
+    "created_at": "2026-07-01T01:00:00Z",
+    "makes": [],
+    "models": [],
+    "year_min": 2017,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 26200000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 3,
+    "destination_country": "KG",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0012",
+    "customer_id": "C003",
+    "created_at": "2026-09-25T03:00:00Z",
+    "makes": [],
+    "models": [
+      "tucson"
+    ],
+    "year_min": 2018,
+    "year_max": 2021,
+    "budget_min": null,
+    "budget_max": 20700000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 3,
+    "destination_country": "KG",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0013",
+    "customer_id": "C003",
+    "created_at": "2026-04-14T07:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [],
+    "year_min": 2017,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 29300000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 4,
+    "destination_country": "KG",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0014",
+    "customer_id": "C004",
+    "created_at": "2026-05-11T22:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [
+      "tucson"
+    ],
+    "year_min": 2019,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 25600000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 2,
+    "destination_country": "UZ",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0015",
+    "customer_id": "C004",
+    "created_at": "2026-09-04T22:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [
+      "santa fe"
+    ],
+    "year_min": 2019,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 28500000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 4,
+    "destination_country": "UZ",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0016",
+    "customer_id": "C004",
+    "created_at": "2026-05-11T04:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [
+      "palisade"
+    ],
+    "year_min": 2018,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 31300000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 4,
+    "destination_country": "UZ",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0017",
+    "customer_id": "C005",
+    "created_at": "2026-08-23T14:00:00Z",
+    "makes": [],
+    "models": [],
+    "year_min": 2017,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 29300000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 5,
+    "destination_country": "MN",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0018",
+    "customer_id": "C005",
+    "created_at": "2026-06-28T03:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [],
+    "year_min": 2016,
+    "year_max": 2019,
+    "budget_min": null,
+    "budget_max": 20900000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 3,
+    "destination_country": "MN",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0019",
+    "customer_id": "C006",
+    "created_at": "2026-04-19T04:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [],
+    "year_min": 2018,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 17600000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 5,
+    "destination_country": "JO",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0020",
+    "customer_id": "C006",
+    "created_at": "2026-08-20T05:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [
+      "k7"
+    ],
+    "year_min": 2018,
+    "year_max": 2021,
+    "budget_min": null,
+    "budget_max": 10900000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 1,
+    "destination_country": "JO",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0021",
+    "customer_id": "C006",
+    "created_at": "2026-04-24T23:00:00Z",
+    "makes": [],
+    "models": [],
+    "year_min": 2015,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 24700000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 2,
+    "destination_country": "JO",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0022",
+    "customer_id": "C006",
+    "created_at": "2026-09-18T06:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [],
+    "year_min": 2020,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 20800000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 2,
+    "destination_country": "JO",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0023",
+    "customer_id": "C006",
+    "created_at": "2026-07-06T14:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [],
+    "year_min": 2017,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 11800000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 4,
+    "destination_country": "JO",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0024",
+    "customer_id": "C007",
+    "created_at": "2026-04-24T15:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [],
+    "year_min": 2018,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 18500000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 4,
+    "destination_country": "EG",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0025",
+    "customer_id": "C007",
+    "created_at": "2026-06-30T15:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [
+      "grandeur"
+    ],
+    "year_min": 2018,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 25800000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 1,
+    "destination_country": "EG",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0026",
+    "customer_id": "C007",
+    "created_at": "2026-05-24T15:00:00Z",
+    "makes": [],
+    "models": [],
+    "year_min": 2017,
+    "year_max": 2020,
+    "budget_min": null,
+    "budget_max": 19900000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 3,
+    "destination_country": "EG",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0027",
+    "customer_id": "C008",
+    "created_at": "2026-07-19T02:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [
+      "sonata"
+    ],
+    "year_min": 2019,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 15100000.0,
+    "currency": "KRW",
+    "mileage_max": 120000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 4,
+    "destination_country": "LY",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0028",
+    "customer_id": "C008",
+    "created_at": "2026-08-30T19:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [],
+    "year_min": 2016,
+    "year_max": 2019,
+    "budget_min": null,
+    "budget_max": 21100000.0,
+    "currency": "KRW",
+    "mileage_max": 120000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 3,
+    "destination_country": "LY",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0029",
+    "customer_id": "C008",
+    "created_at": "2026-09-19T14:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [
+      "k3"
+    ],
+    "year_min": 2019,
+    "year_max": 2022,
+    "budget_min": null,
+    "budget_max": 24200000.0,
+    "currency": "KRW",
+    "mileage_max": 150000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 1,
+    "destination_country": "LY",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0030",
+    "customer_id": "C009",
+    "created_at": "2026-08-14T14:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [],
+    "year_min": 2018,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 12500000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 3,
+    "destination_country": "IQ",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0031",
+    "customer_id": "C009",
+    "created_at": "2026-07-19T18:00:00Z",
+    "makes": [],
+    "models": [
+      "k3"
+    ],
+    "year_min": 2015,
+    "year_max": 2018,
+    "budget_min": null,
+    "budget_max": 25900000.0,
+    "currency": "KRW",
+    "mileage_max": 150000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 4,
+    "destination_country": "IQ",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0032",
+    "customer_id": "C010",
+    "created_at": "2026-07-28T20:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [],
+    "year_min": 2017,
+    "year_max": 2020,
+    "budget_min": null,
+    "budget_max": 18100000.0,
+    "currency": "KRW",
+    "mileage_max": 120000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "van"
+    ],
+    "quantity": 2,
+    "destination_country": "PH",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0033",
+    "customer_id": "C010",
+    "created_at": "2026-05-28T02:00:00Z",
+    "makes": [],
+    "models": [
+      "carnival"
+    ],
+    "year_min": 2016,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 12000000.0,
+    "currency": "KRW",
+    "mileage_max": 120000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "van"
+    ],
+    "quantity": 4,
+    "destination_country": "PH",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0034",
+    "customer_id": "C010",
+    "created_at": "2026-05-03T13:00:00Z",
+    "makes": [],
+    "models": [],
+    "year_min": 2018,
+    "year_max": 2021,
+    "budget_min": null,
+    "budget_max": 22500000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "van"
+    ],
+    "quantity": 5,
+    "destination_country": "PH",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0035",
+    "customer_id": "C010",
+    "created_at": "2026-10-03T02:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [
+      "carnival"
+    ],
+    "year_min": 2018,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 23300000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "van"
+    ],
+    "quantity": 5,
+    "destination_country": "PH",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0036",
+    "customer_id": "C010",
+    "created_at": "2026-08-27T14:00:00Z",
+    "makes": [],
+    "models": [
+      "carnival"
+    ],
+    "year_min": 2015,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 9600000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "van"
+    ],
+    "quantity": 2,
+    "destination_country": "PH",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0037",
+    "customer_id": "C011",
+    "created_at": "2026-04-24T18:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [
+      "carnival"
+    ],
+    "year_min": 2020,
+    "year_max": 2023,
+    "budget_min": null,
+    "budget_max": 18000000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "van"
+    ],
+    "quantity": 3,
+    "destination_country": "VN",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0038",
+    "customer_id": "C011",
+    "created_at": "2026-07-30T00:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [],
+    "year_min": 2017,
+    "year_max": 2020,
+    "budget_min": null,
+    "budget_max": 12000000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "van"
+    ],
+    "quantity": 3,
+    "destination_country": "VN",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0039",
+    "customer_id": "C011",
+    "created_at": "2026-09-27T06:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [],
+    "year_min": 2015,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 14900000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "truck"
+    ],
+    "quantity": 1,
+    "destination_country": "VN",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0040",
+    "customer_id": "C012",
+    "created_at": "2026-05-26T00:00:00Z",
+    "makes": [],
+    "models": [],
+    "year_min": 2019,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 23100000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "truck"
+    ],
+    "quantity": 1,
+    "destination_country": "KH",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0041",
+    "customer_id": "C012",
+    "created_at": "2026-05-14T06:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [
+      "carnival"
+    ],
+    "year_min": 2020,
+    "year_max": 2023,
+    "budget_min": null,
+    "budget_max": 13100000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "van"
+    ],
+    "quantity": 1,
+    "destination_country": "KH",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0042",
+    "customer_id": "C012",
+    "created_at": "2026-08-12T16:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [
+      "porter"
+    ],
+    "year_min": 2017,
+    "year_max": 2020,
+    "budget_min": null,
+    "budget_max": 14700000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "truck"
+    ],
+    "quantity": 2,
+    "destination_country": "KH",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0043",
+    "customer_id": "C013",
+    "created_at": "2026-08-22T01:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [
+      "bongo"
+    ],
+    "year_min": 2018,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 19000000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "truck"
+    ],
+    "quantity": 3,
+    "destination_country": "DO",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0044",
+    "customer_id": "C013",
+    "created_at": "2026-04-29T02:00:00Z",
+    "makes": [],
+    "models": [],
+    "year_min": 2020,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 10300000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "van"
+    ],
+    "quantity": 2,
+    "destination_country": "DO",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0045",
+    "customer_id": "C014",
+    "created_at": "2026-07-19T06:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [
+      "porter"
+    ],
+    "year_min": 2018,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 12200000.0,
+    "currency": "KRW",
+    "mileage_max": 150000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "truck"
+    ],
+    "quantity": 1,
+    "destination_country": "PE",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0046",
+    "customer_id": "C014",
+    "created_at": "2026-06-15T00:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [
+      "starex"
+    ],
+    "year_min": 2019,
+    "year_max": 2022,
+    "budget_min": null,
+    "budget_max": 23700000.0,
+    "currency": "KRW",
+    "mileage_max": 150000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "van"
+    ],
+    "quantity": 2,
+    "destination_country": "PE",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0047",
+    "customer_id": "C014",
+    "created_at": "2026-05-11T02:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [],
+    "year_min": 2020,
+    "year_max": 2023,
+    "budget_min": null,
+    "budget_max": 18300000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "van"
+    ],
+    "quantity": 2,
+    "destination_country": "PE",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0048",
+    "customer_id": "C015",
+    "created_at": "2026-08-02T18:00:00Z",
+    "makes": [
+      "bmw"
+    ],
+    "models": [],
+    "year_min": 2018,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 46100000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 3,
+    "destination_country": "AE",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0049",
+    "customer_id": "C015",
+    "created_at": "2026-06-27T04:00:00Z",
+    "makes": [],
+    "models": [],
+    "year_min": 2017,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 37900000.0,
+    "currency": "KRW",
+    "mileage_max": 120000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 5,
+    "destination_country": "AE",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0050",
+    "customer_id": "C015",
+    "created_at": "2026-05-18T17:00:00Z",
+    "makes": [
+      "genesis"
+    ],
+    "models": [],
+    "year_min": 2020,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 56200000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 1,
+    "destination_country": "AE",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0051",
+    "customer_id": "C015",
+    "created_at": "2026-04-29T21:00:00Z",
+    "makes": [
+      "genesis"
+    ],
+    "models": [
+      "g70"
+    ],
+    "year_min": 2017,
+    "year_max": 2020,
+    "budget_min": null,
+    "budget_max": 46100000.0,
+    "currency": "KRW",
+    "mileage_max": 120000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 1,
+    "destination_country": "AE",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0052",
+    "customer_id": "C015",
+    "created_at": "2026-07-18T21:00:00Z",
+    "makes": [
+      "audi"
+    ],
+    "models": [
+      "a6"
+    ],
+    "year_min": 2020,
+    "year_max": 2023,
+    "budget_min": null,
+    "budget_max": 72700000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 2,
+    "destination_country": "AE",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0053",
+    "customer_id": "C016",
+    "created_at": "2026-06-02T23:00:00Z",
+    "makes": [
+      "genesis"
+    ],
+    "models": [
+      "g80"
+    ],
+    "year_min": 2019,
+    "year_max": 2022,
+    "budget_min": null,
+    "budget_max": 50200000.0,
+    "currency": "KRW",
+    "mileage_max": 120000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 3,
+    "destination_country": "GE",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0054",
+    "customer_id": "C016",
+    "created_at": "2026-09-19T17:00:00Z",
+    "makes": [],
+    "models": [],
+    "year_min": 2021,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 71400000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 1,
+    "destination_country": "GE",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0055",
+    "customer_id": "C016",
+    "created_at": "2026-07-21T02:00:00Z",
+    "makes": [
+      "genesis"
+    ],
+    "models": [
+      "g70"
+    ],
+    "year_min": 2021,
+    "year_max": 2024,
+    "budget_min": null,
+    "budget_max": 40300000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 5,
+    "destination_country": "GE",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0056",
+    "customer_id": "C017",
+    "created_at": "2026-06-13T20:00:00Z",
+    "makes": [
+      "audi"
+    ],
+    "models": [
+      "a6"
+    ],
+    "year_min": 2017,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 57800000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 2,
+    "destination_country": "CL",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0057",
+    "customer_id": "C017",
+    "created_at": "2026-06-01T04:00:00Z",
+    "makes": [],
+    "models": [
+      "gv80"
+    ],
+    "year_min": 2020,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 42800000.0,
+    "currency": "KRW",
+    "mileage_max": 120000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 3,
+    "destination_country": "CL",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0058",
+    "customer_id": "C017",
+    "created_at": "2026-06-18T13:00:00Z",
+    "makes": [
+      "audi"
+    ],
+    "models": [
+      "a6"
+    ],
+    "year_min": 2017,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 43400000.0,
+    "currency": "KRW",
+    "mileage_max": 120000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "sedan"
+    ],
+    "quantity": 1,
+    "destination_country": "CL",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0059",
+    "customer_id": "C018",
+    "created_at": "2026-05-16T01:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [],
+    "year_min": 2018,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 8600000.0,
+    "currency": "KRW",
+    "mileage_max": 150000.0,
+    "fuels": [
+      "lpg"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "hatchback"
+    ],
+    "quantity": 5,
+    "destination_country": "GH",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0060",
+    "customer_id": "C018",
+    "created_at": "2026-05-27T23:00:00Z",
+    "makes": [
+      "chevrolet"
+    ],
+    "models": [],
+    "year_min": 2017,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 10300000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "hatchback"
+    ],
+    "quantity": 1,
+    "destination_country": "GH",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0061",
+    "customer_id": "C019",
+    "created_at": "2026-04-18T21:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [],
+    "year_min": 2020,
+    "year_max": 2023,
+    "budget_min": null,
+    "budget_max": 12300000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "hatchback"
+    ],
+    "quantity": 1,
+    "destination_country": "MM",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0062",
+    "customer_id": "C019",
+    "created_at": "2026-09-24T08:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [
+      "kona"
+    ],
+    "year_min": 2017,
+    "year_max": 2020,
+    "budget_min": null,
+    "budget_max": 6000000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "hatchback"
+    ],
+    "quantity": 2,
+    "destination_country": "MM",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0063",
+    "customer_id": "C020",
+    "created_at": "2026-09-03T21:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [
+      "sportage"
+    ],
+    "year_min": 2020,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 30600000.0,
+    "currency": "KRW",
+    "mileage_max": 200000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 2,
+    "destination_country": "KR",
+    "text": null,
+    "source": "whatsapp",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0064",
+    "customer_id": "C020",
+    "created_at": "2026-06-20T18:00:00Z",
+    "makes": [
+      "hyundai"
+    ],
+    "models": [
+      "palisade"
+    ],
+    "year_min": 2016,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 19700000.0,
+    "currency": "KRW",
+    "mileage_max": 80000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 1,
+    "destination_country": "KR",
+    "text": null,
+    "source": "email",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0065",
+    "customer_id": "C020",
+    "created_at": "2026-08-10T01:00:00Z",
+    "makes": [],
+    "models": [
+      "santa fe"
+    ],
+    "year_min": 2017,
+    "year_max": 2020,
+    "budget_min": null,
+    "budget_max": 26600000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 3,
+    "destination_country": "KR",
+    "text": null,
+    "source": "web",
+    "status": "processed"
+  },
+  {
+    "inquiry_id": "Q0066",
+    "customer_id": "C002",
+    "created_at": "2026-10-09T07:00:00Z",
+    "makes": [],
+    "models": [
+      "santa fe",
+      "sorento"
+    ],
+    "year_min": 2018,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 25000000.0,
+    "currency": "KRW",
+    "mileage_max": 100000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "suv"
+    ],
+    "quantity": 5,
+    "destination_country": "KZ",
+    "text": "Looking for 5 units diesel SUV, Santa Fe or Sorento, 2018 or newer, under 100,000 km, budget up to 2500만원 each. Ship to Almaty.",
+    "source": "email",
+    "status": "new"
+  },
+  {
+    "inquiry_id": "Q0067",
+    "customer_id": "C006",
+    "created_at": "2026-10-09T07:00:00Z",
+    "makes": [],
+    "models": [
+      "sonata",
+      "k5"
+    ],
+    "year_min": 2017,
+    "year_max": 2020,
+    "budget_min": null,
+    "budget_max": 12000.0,
+    "currency": "USD",
+    "mileage_max": 120000.0,
+    "fuels": [
+      "gasoline"
+    ],
+    "transmissions": [],
+    "body_types": [],
+    "quantity": 3,
+    "destination_country": "JO",
+    "text": "Need gasoline sedans Sonata / K5 2017-2020, max 120,000 km, budget $12,000 per car, 3 cars for Jordan.",
+    "source": "email",
+    "status": "new"
+  },
+  {
+    "inquiry_id": "Q0068",
+    "customer_id": "C010",
+    "created_at": "2026-10-09T07:00:00Z",
+    "makes": [],
+    "models": [
+      "carnival",
+      "starex"
+    ],
+    "year_min": 2016,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 15000000.0,
+    "currency": "KRW",
+    "mileage_max": 150000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [
+      "van"
+    ],
+    "quantity": 2,
+    "destination_country": "PH",
+    "text": "Carnival or Starex diesel van 2016 이상 주행 15만km 이하 예산 1500만원 2대 필리핀 선적",
+    "source": "email",
+    "status": "new"
+  },
+  {
+    "inquiry_id": "Q0069",
+    "customer_id": "C015",
+    "created_at": "2026-10-09T07:00:00Z",
+    "makes": [
+      "genesis"
+    ],
+    "models": [
+      "g80",
+      "gv80"
+    ],
+    "year_min": 2019,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 50000000.0,
+    "currency": "KRW",
+    "mileage_max": 60000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [],
+    "quantity": 1,
+    "destination_country": "AE",
+    "text": "Genesis G80 or GV80 2019+ under 60,000 km, budget 5000만원, Dubai.",
+    "source": "email",
+    "status": "new"
+  },
+  {
+    "inquiry_id": "Q0070",
+    "customer_id": "C018",
+    "created_at": "2026-10-09T07:00:00Z",
+    "makes": [
+      "kia"
+    ],
+    "models": [
+      "morning",
+      "ray"
+    ],
+    "year_min": 2018,
+    "year_max": null,
+    "budget_min": null,
+    "budget_max": 8000000.0,
+    "currency": "KRW",
+    "mileage_max": 90000.0,
+    "fuels": [],
+    "transmissions": [],
+    "body_types": [],
+    "quantity": 4,
+    "destination_country": "GH",
+    "text": "Kia Morning or Ray 2018 or newer under 90k km, budget 800만원, 4 units Ghana.",
+    "source": "email",
+    "status": "new"
+  },
+  {
+    "inquiry_id": "Q0071",
+    "customer_id": "C021",
+    "created_at": "2026-10-09T08:00:00Z",
+    "makes": [
+      "hyundai",
+      "kia"
+    ],
+    "models": [
+      "tucson",
+      "sportage"
+    ],
+    "year_min": 2017,
+    "year_max": 2020,
+    "budget_min": null,
+    "budget_max": 18000000.0,
+    "currency": "KRW",
+    "mileage_max": 120000.0,
+    "fuels": [
+      "diesel"
+    ],
+    "transmissions": [],
+    "body_types": [],
+    "quantity": 2,
+    "destination_country": "GE",
+    "text": "Hyundai Tucson or Kia Sportage diesel 2017-2020 under 120,000 km, budget 1800만원, 2 units for Georgia",
+    "source": "web",
+    "status": "new"
+  }
+]

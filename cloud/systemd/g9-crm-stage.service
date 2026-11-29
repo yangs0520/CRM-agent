@@ -1,0 +1,49 @@
+[Unit]
+Description=G9 CRM message stages (kit 0.12.6 - Claude reads each new conversation message's deal stage; backfill batches imported) - suggestions only
+After=network-online.target postgresql.service postgresql@16-main.service
+Wants=network-online.target
+# installed but off until the company Claude key is set (sudo g9crm cred set anthropic)
+ConditionPathExists=/srv/g9-crm/.creds/anthropic.env
+
+[Service]
+Type=simple
+User=g9crm
+Group=g9crm
+EnvironmentFile=/etc/g9-crm/crm.env
+# CRM_STAGE_CLASSIFY=on|off · CRM_STAGE_DAILY_MAX (sudo g9crm stages on|off · stages max <n>) - kept across setup runs
+EnvironmentFile=-/etc/g9-crm/stage.env
+EnvironmentFile=-/srv/g9-crm/.creds/db.env
+# the company Claude key (pinned by crm llm-pin - a different key is refused)
+EnvironmentFile=-/srv/g9-crm/.creds/anthropic.env
+# status for `sudo g9crm status` (counts · the last error class), rewritten every pass
+RuntimeDirectory=g9-crm-stage
+RuntimeDirectoryMode=0755
+Environment=CRM_STAGE_STATUS_FILE=/run/g9-crm-stage/status.json
+WorkingDirectory=/srv/g9-crm/app
+ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js stages run --interval 20
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+# hardening: read-only system, no home directories, no privilege gain; the database is reached over 127.0.0.1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

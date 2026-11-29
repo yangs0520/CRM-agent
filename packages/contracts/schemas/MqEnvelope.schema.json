@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "message_id": {
+      "type": "string"
+    },
+    "correlation_id": {
+      "type": "string"
+    },
+    "reply_to": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "search.text.request.v1",
+        "search.text.response.v1",
+        "search.text.error.v1",
+        "manifest.published.v1",
+        "space.ready.v1",
+        "release.activated.v1",
+        "translate.request.v1",
+        "translate.reply.v1"
+      ]
+    },
+    "content_type": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "headers": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "2"
+        },
+        "release_id": {
+          "type": "string"
+        },
+        "embedder_fingerprint": {
+          "type": "string"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        "payload_sha256": {
+          "type": "string"
+        },
+        "traceparent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "release_id",
+        "embedder_fingerprint",
+        "expires_at",
+        "payload_sha256"
+      ]
+    }
+  },
+  "required": [
+    "message_id",
+    "correlation_id",
+    "type",
+    "content_type",
+    "headers"
+  ]
+}

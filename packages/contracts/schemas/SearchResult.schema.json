@@ -1,0 +1,844 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "rank": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "lot_key": {
+      "type": "string"
+    },
+    "vis": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-HJ-NPR-Z0-9]{8}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "score": {
+      "type": "number"
+    },
+    "rrf_score": {
+      "type": "number"
+    },
+    "block_cos": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
+    "blocks_used": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "V",
+          "C",
+          "O",
+          "T",
+          "N",
+          "S"
+        ]
+      }
+    },
+    "path": {
+      "type": "object",
+      "properties": {
+        "w": {
+          "type": "string"
+        },
+        "d": {
+          "type": "string"
+        },
+        "i": {
+          "type": "string"
+        },
+        "c": {
+          "type": "string"
+        },
+        "o": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "w",
+        "d",
+        "i",
+        "c",
+        "o"
+      ]
+    },
+    "ladder": {
+      "type": "string",
+      "enum": [
+        "I",
+        "D",
+        "W",
+        "all"
+      ]
+    },
+    "matched_chunks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "t_centroid_cos": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
+    "details": {
+      "type": "object",
+      "properties": {
+        "maker": {
+          "type": "string"
+        },
+        "name": {
+          "type": "object",
+          "properties": {
+            "family": {
+              "type": "string"
+            },
+            "gen": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "trim": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "family",
+            "gen",
+            "trim"
+          ]
+        },
+        "first_registration": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}(-\\d{2})?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "year": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "km": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "color": {
+          "type": "object",
+          "properties": {
+            "raw": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "group4": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "CG_WHITE",
+                    "CG_BLACK",
+                    "CG_GRAYSILVER",
+                    "CG_CHROMATIC"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "raw",
+            "group4"
+          ]
+        },
+        "fuel": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "code",
+            "label"
+          ]
+        },
+        "cc": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transmission": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "code",
+            "label"
+          ]
+        },
+        "seats": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 45
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seats_source": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "spec",
+                "subgroup"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "maker",
+        "name",
+        "first_registration",
+        "year",
+        "km",
+        "color",
+        "fuel",
+        "cc",
+        "transmission",
+        "seats",
+        "seats_source"
+      ]
+    },
+    "group": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "label"
+              ]
+            },
+            "sub": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "values": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "enum": [
+                          "van",
+                          "hatch",
+                          "cc",
+                          "drive",
+                          "seats",
+                          "cargo"
+                        ]
+                      },
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "values"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "clusters": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "customer_label": {
+                    "default": null,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "name"
+                ]
+              }
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "aaa",
+                "crm-recompute"
+              ]
+            }
+          },
+          "required": [
+            "node",
+            "sub",
+            "source"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "c_profile": {
+      "type": "object",
+      "properties": {
+        "manufacturer_tier": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+          }
+        },
+        "vehicle_kind": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+          }
+        },
+        "body_type": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+          }
+        },
+        "fuel_type": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+          }
+        },
+        "transmission": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+          }
+        },
+        "color4": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+          }
+        },
+        "body_config": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+          }
+        }
+      }
+    },
+    "options": {
+      "type": "object",
+      "properties": {
+        "coverage": {
+          "type": "boolean"
+        },
+        "present": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^OP_[A-Z0-9_]+$"
+          }
+        },
+        "imputed": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^OP_[A-Z0-9_]+$"
+          }
+        }
+      },
+      "required": [
+        "coverage",
+        "present"
+      ]
+    },
+    "accident": {
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "type": "string",
+          "enum": [
+            "detail",
+            "partial",
+            "coarse",
+            "none"
+          ]
+        },
+        "n_min": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "n_max": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outer_min": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "outer_max": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exch": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "frame": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "special": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "repaint_all": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "flood": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "judged": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "pos": {
+                "type": "string"
+              },
+              "part": {
+                "type": "string"
+              },
+              "rank": {
+                "type": "string",
+                "enum": [
+                  "1",
+                  "2",
+                  "A",
+                  "B",
+                  "C"
+                ]
+              },
+              "class": {
+                "type": "string",
+                "enum": [
+                  "EXCH",
+                  "SHEET",
+                  "PAINT"
+                ]
+              },
+              "classes": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "EXCH",
+                    "SHEET",
+                    "PAINT"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "pos",
+              "part",
+              "rank",
+              "class"
+            ]
+          }
+        },
+        "noted": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "pos": {
+                "type": "string"
+              },
+              "part": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "REPLACED",
+                  "WELD_CUT",
+                  "SHEET_WELD",
+                  "PAINT",
+                  "REFIT",
+                  "NEED_REPLACE",
+                  "NEED_REPAIR",
+                  "NEED_ADJUST",
+                  "NEED_PAINT",
+                  "CORROSION",
+                  "DAMAGE",
+                  "SCRATCH",
+                  "DENT",
+                  "GLASS_BREAK",
+                  "GLASS_MARK"
+                ]
+              }
+            },
+            "required": [
+              "pos",
+              "part",
+              "type"
+            ]
+          }
+        },
+        "conflict": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "evidence",
+        "n_min",
+        "n_max",
+        "outer_min",
+        "outer_max",
+        "exch",
+        "frame",
+        "special",
+        "repaint_all",
+        "flood"
+      ]
+    },
+    "checks": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "enum": [
+          "scope",
+          "generation",
+          "seats",
+          "options_required",
+          "color4",
+          "exclude_codes.color4",
+          "accident"
+        ]
+      },
+      "additionalProperties": {
+        "type": "string",
+        "enum": [
+          "pass",
+          "unknown"
+        ]
+      }
+    },
+    "price": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "낙찰가",
+            "실거래가",
+            "거래 가격 없음"
+          ]
+        },
+        "result": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "won_by_us": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hammer_manwon": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hope_manwon": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "transaction_manwon": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "transaction_kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "매입",
+                "판매"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start_price_manwon": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "estimate_manwon": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "listing_state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "upcoming",
+                "in_auction",
+                "passed",
+                "sold",
+                "sold_negotiated",
+                "cancelled",
+                "withdrawn",
+                "unknown"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "round_state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "scheduled",
+                "open",
+                "closed"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "round_ends_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "result",
+        "won_by_us",
+        "hammer_manwon",
+        "hope_manwon",
+        "transaction_manwon",
+        "transaction_kind",
+        "start_price_manwon",
+        "estimate_manwon"
+      ]
+    }
+  },
+  "required": [
+    "rank",
+    "lot_key",
+    "score",
+    "block_cos",
+    "blocks_used",
+    "path",
+    "ladder",
+    "matched_chunks",
+    "details",
+    "group",
+    "checks",
+    "price"
+  ]
+}
