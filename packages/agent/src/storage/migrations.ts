@@ -1442,6 +1442,28 @@ CREATE TABLE crm_vehicle_cluster_replica (
 CREATE INDEX crm_vehicle_cluster_replica_synced_idx ON crm_vehicle_cluster_replica (synced_at DESC);
 `,
   },
+  {
+    version: "031_kakao_inbox",
+    sql: `
+-- KakaoTalk receive (docs/KAKAO_REVIEW.md §2): webhook bodies as they arrived. The ingest role crm_kakao_ingest may only
+-- INSERT and SELECT (id) (deployment grants, setup_crm_vm.sh). The sender's event format is not fixed yet, so the dedupe
+-- key is the SHA-256 of the raw bytes: the same delivery again is a no-op. User keys and texts are personal data: they
+-- stay in this database. No API key is stored.
+CREATE TABLE crm_kakao_inbox (
+  id bigserial PRIMARY KEY,
+  event_key text UNIQUE CHECK (event_key ~ '^[0-9a-f]{64}$'),
+  raw bytea NOT NULL,
+  received_at timestamptz NOT NULL DEFAULT now(),
+  attempts integer NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),  -- also the lease of a claimed row
+  processed_at timestamptz,
+  parked_at timestamptz,                       -- after repeated failures a person looks at it
+  last_error text,                             -- error class only, never payload text
+  result jsonb                                 -- counts only
+);
+CREATE INDEX crm_kakao_inbox_pending ON crm_kakao_inbox (next_attempt_at) WHERE processed_at IS NULL AND parked_at IS NULL;
+`,
+  },
 ];
 
 /**

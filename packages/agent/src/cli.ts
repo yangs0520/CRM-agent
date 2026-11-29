@@ -10,6 +10,7 @@
  *   crm wa-webhook [--port 8790]                       WhatsApp webhook (127.0.0.1 behind the proxy)
  *   crm wa-worker [--once] [--interval 5]               inbox → customers → message log → inquiries
  *   crm tg-webhook [--port 8793]                       Telegram webhook (127.0.0.1 behind the proxy; no bot token)
+ *   crm kakao-webhook [--port 8795]                    KakaoTalk webhook (127.0.0.1 behind the proxy; receive only, no API key)
  *   crm tg-worker [--once] [--interval 5]               Telegram inbox → business accounts → customers → message log → inquiries
  *   crm tg-botinfo | tg-setwebhook [--force] [--previous-url URL] | tg-unsetwebhook | tg-status [--remote] [--brief] |
  *       tg-allow --user ID | tg-deny --user ID | tg-media-retry
@@ -80,6 +81,9 @@ import { ConfigError, describeAccount, describeWebhookMode, webhookConfigFromEnv
 import { startWebhookServer } from "./whatsapp/webhook-server.js";
 import { sendDelayFromEnv, TG_WEBHOOK_PATH, tgWebhookConfigFromEnv, tgWebhookUrlFromEnv, tgWorkerConfigFromEnv } from "./telegram/config.js";
 import { startTgWebhookServer } from "./telegram/webhook-server.js";
+import { KAKAO_WEBHOOK_PATH, kakaoWebhookConfigFromEnv } from "./kakao/config.js";
+import { startKakaoWebhookServer } from "./kakao/webhook-server.js";
+import { KakaoRepository } from "./storage/kakao.js";
 import { TelegramRepository } from "./storage/telegram.js";
 import { TgBotApi } from "./telegram/bot-api.js";
 import { runTgWorkerLoop, TelegramInbound, tgHousekeeping } from "./telegram/inbound.js";
@@ -154,6 +158,10 @@ commands:
                                   (the X-Telegram-Bot-Api-Secret-Token value), TG_WEBHOOK_MAX_BYTES; stores the four business
                                   updates only; never reads the bot token; database CRM_TG_INGEST_DATABASE_URL (else
                                   CRM_DATABASE_URL)
+  kakao-webhook [--port P]        KakaoTalk webhook, 127.0.0.1 only (default KAKAO_WEBHOOK_PORT or 8795); env
+                                  KAKAO_WEBHOOK_SECRET(_FILE) (the X-Kakao-Webhook-Secret header or ?token= value),
+                                  KAKAO_WEBHOOK_MAX_BYTES; stores each JSON event for a later worker and sends nothing; reads
+                                  no API key; database CRM_KAKAO_INGEST_DATABASE_URL (else CRM_DATABASE_URL)
   tg-worker [--once] [--interval S]
                                   Telegram inbox → business accounts (only those allowed with tg-allow; others held, denied
                                   ones dropped) → customers → message log → classification → inquiries; attachments ≤ 20 MB
@@ -536,6 +544,27 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         }
         const server = await startTgWebhookServer(cfg, new TelegramRepository(db), { host: values.host, port });
         console.log(`Telegram webhook: http://${shown(server, values.host, port)}${TG_WEBHOOK_PATH}  (behind the proxy; Ctrl+C to stop)`);
+        await untilStopped(server);
+        await db.close();
+        return 0;
+      }
+      case "kakao-webhook": {
+        // the webhook secret only: no Kakao or dealer API key is read here, and nothing is sent
+        const cfg = kakaoWebhookConfigFromEnv(env);
+        const port = values.port === undefined ? cfg.port : Number(values.port);
+        if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`invalid --port ${values.port}`);
+        // the ingest role may only insert into crm_kakao_inbox: migrations run elsewhere (crm migrate), except on a local PGlite
+        let db: Db;
+        if (values.pglite) {
+          db = await openPglite(values.pglite);
+          await migrate(db);
+        } else {
+          const url = env.CRM_KAKAO_INGEST_DATABASE_URL ?? env.CRM_DATABASE_URL;
+          if (!url) throw new UsageError("CRM_KAKAO_INGEST_DATABASE_URL (or CRM_DATABASE_URL) is not set (or pass --pglite <dir>)");
+          db = pgDb(url, { max: 4 });
+        }
+        const server = await startKakaoWebhookServer(cfg, new KakaoRepository(db), { host: values.host, port });
+        console.log(`KakaoTalk webhook: http://${shown(server, values.host, port)}${KAKAO_WEBHOOK_PATH}  (behind the proxy; Ctrl+C to stop)`);
         await untilStopped(server);
         await db.close();
         return 0;

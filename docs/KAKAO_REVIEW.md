@@ -146,3 +146,18 @@
 - 아프리카 · 중앙아시아 · 중동의 카카오 이용률 · 해외 MAU.
 - 친구톡 종료일(2차 출처만), 콜백 유효 시간(공식 쪽에 5분 · 1분이 함께).
 - 외국 고객에게 상담톡 필수 안내를 어느 언어로 하는지.
+
+---
+
+## 7. 받기 전용 수신기 (2026-11-29 추가)
+
+소유자 요청 "현재 CRM telegram && whatsapp 방식 검토 > Kakaotalk webhook 실행 요청"에 따라, Telegram 수신기(`telegram/webhook-server.ts`)와 같은 틀의 **수신기만** 만들었다. 워커 · 고객 등록 · 화면 · 발송은 없다(Q186~Q188 과 딜러사가 정해진 뒤).
+
+| 항목 | 내용 |
+| --- | --- |
+| 명령 · 서비스 | `crm kakao-webhook` · `g9-crm-kakao-webhook`(127.0.0.1:8795, 자기 uid) · caddy `/webhooks/kakao` |
+| 비밀 값 | `sudo g9crm cred set kakao` 가 만들고 한 번 보여 줌 — 보내는 쪽이 `X-Kakao-Webhook-Secret` 헤더 **또는** 주소의 `?token=` 중 한 곳에만 실어 보냄(SHA-256 · `timingSafeEqual`). 딜러사의 실제 인증 방식은 미확인(§6)이라 둘 다 받음 |
+| 저장 | 마이그레이션 `031_kakao_inbox` — `crm_kakao_inbox` 에 본문 원본. 중복 키는 본문 바이트의 SHA-256(이벤트 형식이 정해지지 않았으므로). DB 계정 `crm_kakao_ingest` 는 넣기 · 번호 읽기만 |
+| 응답 | 언제나 text/plain — 오픈빌더 스킬 서버((a))로는 쓸 수 없음(스킬은 고객에게 보이는 JSON 답이 필요) |
+| 로그 | 방법 · 상태 · 바이트 수 · 수신함 번호뿐 — 본문 · 비밀 값 · 주소의 물음표 뒤 · 사용자 키 없음 |
+| 남은 일 | 딜러사 결정 → 이벤트 형식에 맞춘 워커(`crm_kakao_inbox` → 고객 `CKK-` · 메시지 로그 `channel='kakao'` · 분류 · 문의) → 화면 → 발송 |
