@@ -269,14 +269,23 @@ async function exchangeAndRecord(cfg: ConnectConfig, repo: WaOnboardingRepositor
   }
   secrets.push(token.reveal());
 
-  let granted: string[];
+  // The token's granted accounts (debug_token). When Meta answers that call with an HTTP error - with the app token
+  // and with the token itself (graph.ts) - the list is unknown: an account the connect screen chose is then taken
+  // unchecked (the phone number list below is read with this token, so an account it cannot reach still fails there),
+  // and the result says so. No reply, a timeout, a malformed reply or an invalid token stops here as before, and a
+  // list that was read is always enforced - an empty one too.
+  let granted: string[] | null;
   try {
     granted = await cfg.graph.grantedWabas(token, cfg.appId, cfg.appSecret);
   } catch (err) {
-    return graphFail("debug_token", "허가된 WhatsApp 계정을 확인하지 못했습니다", err);
+    const refused = err instanceof GraphError && err.kind === "HTTP" && err.status >= 400;
+    if (!refused || !body.waba_id) return graphFail("debug_token", "허가된 WhatsApp 계정을 확인하지 못했습니다", err);
+    granted = null;
   }
   let waba: string;
-  if (body.waba_id) {
+  if (granted === null) {
+    waba = body.waba_id!;
+  } else if (body.waba_id) {
     if (!granted.includes(body.waba_id)) return fail(400, "waba", "연결 화면에서 고른 WhatsApp 계정이 이 연결의 허가 목록에 없습니다 — 다시 연결하세요", `granted=${granted.length} chosen=not-granted`);
     waba = body.waba_id;
   } else if (granted.length === 1) {
@@ -291,6 +300,7 @@ async function exchangeAndRecord(cfg: ConnectConfig, repo: WaOnboardingRepositor
       `granted=${granted.length} chosen=none`,
     );
   }
+  const grantInfo = granted === null ? " granted=unverified" : "";
 
   const g = cfg.graph.withToken(token);
   let phones: PhoneNumber[];
@@ -343,10 +353,11 @@ async function exchangeAndRecord(cfg: ConnectConfig, repo: WaOnboardingRepositor
   return {
     status: 200,
     json: { ok: true, phone_last4: phoneLast4, verified_name: name, subscribed },
-    info: `step=done platform=${platform ?? "?"} ${subInfo}`,
+    info: `step=done platform=${platform ?? "?"} ${subInfo}${grantInfo}`,
     note:
       `연결됨 — ${phoneLast4 ? `번호 끝 ${phoneLast4}` : "번호 확인됨"}${name ? ` · ${name}` : ""}${platform ? ` · ${platform}` : ""}` +
-      (subscribed ? " · 앱 구독 됨" : " · 앱 구독 실패(나중에 sudo g9crm wa subscribe)"),
+      (subscribed ? " · 앱 구독 됨" : " · 앱 구독 실패(나중에 sudo g9crm wa subscribe)") +
+      (granted === null ? " · 허가 목록은 확인하지 못함(화면에서 고른 계정 그대로)" : ""),
     result: Buffer.from(`WA_WABA_ID=${waba}\nWA_PHONE_NUMBER_ID=${phone.id}\nWA_ACCESS_TOKEN=${token.reveal()}\n`, "utf8"),
   };
 }
