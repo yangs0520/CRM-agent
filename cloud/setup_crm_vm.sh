@@ -67,7 +67,7 @@ TG_RUN_AS="${TG_RUN_AS:-g9crm-tg}"
 # The lock g9crm holds while `cred set|clear tg-user` runs (it refuses a second run at once); install_units waits for
 # it this many seconds before turning g9-crm-tg-user on or off, then leaves the unit to that command
 TG_USER_LOCK_WAIT="${TG_USER_LOCK_WAIT:-120}"
-UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user g9-crm-web-posts g9-crm-studio g9-crm-stage"
+UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user g9-crm-web-posts g9-crm-studio g9-crm-stage g9-crm-kakao-webhook"
 # A change of public address the Telegram webhook has not followed yet (root 0600): the address before the change, empty
 # when there was none. remember_public_url writes it, retarget_tg_webhook removes it once tg-setwebhook succeeded (g9crm
 # also does after its own `tg webhook` succeeded or `tg webhook off`).
@@ -200,10 +200,11 @@ write_db_env() {  # file line
 ensure_database() {
   say "DB crm · 계정 crm · crm_wa_ingest · crm_tg_ingest (비밀번호는 $CREDS/db.env · ingest-db.env · tg-ingest-db.env 에만)"
   install -d -m 700 -o root -g root "$CREDS"
-  local pw ipw tpw
+  local pw ipw tpw kpw
   pw="$(db_password db.env CRM_DATABASE_URL crm)"
   ipw="$(db_password ingest-db.env CRM_WA_INGEST_DATABASE_URL crm_wa_ingest)"
   tpw="$(db_password tg-ingest-db.env CRM_TG_INGEST_DATABASE_URL crm_tg_ingest)"
+  kpw="$(db_password kakao-ingest-db.env CRM_KAKAO_INGEST_DATABASE_URL crm_kakao_ingest)"
   psql_admin -X -q -v ON_ERROR_STOP=1 -d postgres >/dev/null <<SQL
 SET log_statement = 'none';
 SET log_min_error_statement = panic;
@@ -214,6 +215,8 @@ SELECT 'CREATE ROLE crm_wa_ingest LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_role
 ALTER ROLE crm_wa_ingest WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 16 PASSWORD '${ipw}';
 SELECT 'CREATE ROLE crm_tg_ingest LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'crm_tg_ingest') \gexec
 ALTER ROLE crm_tg_ingest WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 16 PASSWORD '${tpw}';
+SELECT 'CREATE ROLE crm_kakao_ingest LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'crm_kakao_ingest') \gexec
+ALTER ROLE crm_kakao_ingest WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 16 PASSWORD '${kpw}';
 SELECT 'CREATE DATABASE crm OWNER crm ENCODING ''UTF8'' TEMPLATE template0' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'crm') \gexec
 REVOKE ALL ON DATABASE crm FROM PUBLIC;
 SQL
@@ -222,6 +225,7 @@ SQL
   write_db_env db.env "CRM_DATABASE_URL=postgresql://crm:$pw@$PG_HOST:$PG_PORT/crm"
   write_db_env ingest-db.env "CRM_WA_INGEST_DATABASE_URL=postgresql://crm_wa_ingest:$ipw@$PG_HOST:$PG_PORT/crm"
   write_db_env tg-ingest-db.env "CRM_TG_INGEST_DATABASE_URL=postgresql://crm_tg_ingest:$tpw@$PG_HOST:$PG_PORT/crm"
+  write_db_env kakao-ingest-db.env "CRM_KAKAO_INGEST_DATABASE_URL=postgresql://crm_kakao_ingest:$kpw@$PG_HOST:$PG_PORT/crm"
 }
 
 # Each webhook's role may insert raw bodies into its own inbox and read back the new row's id, nothing else (no other
@@ -260,6 +264,21 @@ GRANT SELECT (id) ON TABLE crm_tg_inbox TO crm_tg_ingest;
 GRANT USAGE ON SEQUENCE crm_tg_inbox_id_seq TO crm_tg_ingest;
 COMMIT;
 # END tg-ingest-grants
+SQL
+  # KakaoTalk (migration 031_kakao_inbox): the same shape - event_key, the dedupe key, stays unreadable like raw
+  sed '/^#/d' <<'SQL' | psql_admin -X -q -v ON_ERROR_STOP=1 -d crm >/dev/null
+# BEGIN kakao-ingest-grants
+BEGIN;
+SET LOCAL client_min_messages = warning;
+GRANT CONNECT ON DATABASE crm TO crm_kakao_ingest;
+GRANT USAGE ON SCHEMA public TO crm_kakao_ingest;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM crm_kakao_ingest;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM crm_kakao_ingest;
+GRANT INSERT ON TABLE crm_kakao_inbox TO crm_kakao_ingest;
+GRANT SELECT (id) ON TABLE crm_kakao_inbox TO crm_kakao_ingest;
+GRANT USAGE ON SEQUENCE crm_kakao_inbox_id_seq TO crm_kakao_ingest;
+COMMIT;
+# END kakao-ingest-grants
 SQL
 }
 
@@ -550,6 +569,13 @@ install_units() {
     systemctl restart g9-crm-tg-webhook
   else
     systemctl disable --now g9-crm-tg-webhook >/dev/null 2>&1 || true
+  fi
+  # KakaoTalk: receive only - the webhook needs its secret (`g9crm cred set kakao`) and the insert-only role
+  if [ -s "$CREDS/kakao-hook.env" ] && [ -s "$CREDS/kakao-ingest-db.env" ]; then
+    systemctl enable g9-crm-kakao-webhook >/dev/null 2>&1
+    systemctl restart g9-crm-kakao-webhook
+  else
+    systemctl disable --now g9-crm-kakao-webhook >/dev/null 2>&1 || true
   fi
   if [ -s "$CREDS/tg-token.env" ]; then
     systemctl enable g9-crm-tg-worker >/dev/null 2>&1

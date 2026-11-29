@@ -5,6 +5,7 @@
 # Plain HTTP inside the VPC: TLS ends at Cloud Run. Telegram needed no relay change (same service, same port).
 #   /webhooks/whatsapp → 127.0.0.1:8790  crm wa-webhook (checks the Meta signature itself), body ≤ 3.5 MiB
 #   /webhooks/telegram → 127.0.0.1:8793  crm tg-webhook (checks X-Telegram-Bot-Api-Secret-Token itself), body ≤ 1 MiB
+#   /webhooks/kakao    → 127.0.0.1:8795  crm kakao-webhook (checks its secret header or ?token= itself), body ≤ 1 MiB
 #   /connect/*         → 127.0.0.1:8792  crm wa-connect (only while `sudo g9crm wa connect` runs; else 502), body ≤ 64 KiB
 #   /privacy           → /srv/g9-crm/public/privacy.html (`sudo g9crm privacy`; 404 until then) — that one file only
 #   anything else      → 404
@@ -30,6 +31,12 @@ http://:8791 {
 			max_size 1MiB
 		}
 		reverse_proxy 127.0.0.1:8793
+	}
+	handle /webhooks/kakao {
+		request_body {
+			max_size 1MiB
+		}
+		reverse_proxy 127.0.0.1:8795
 	}
 	handle /connect/* {
 		request_body {

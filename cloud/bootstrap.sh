@@ -630,7 +630,7 @@ fi
 # WhatsApp / Telegram credentials come later (steps above, the company account's session too), the web functions'
 # (web.env) only when the web platform is used (the line above) and the STUDIO 승인키 (studio-key.env, kit 0.12.11) only for
 # the dedicated address's [사진 페이지 승인]; the two webhook roles' URL files come with the install
-MISSING="$(printf '%s\n' "$CRED" | awk '$2 == "없음" && $1 !~ /^((wa|tg)-(hook|ids|token)|tg-user|web|studio-key)$/ {print $1}' | tr '\n' ' ')"
+MISSING="$(printf '%s\n' "$CRED" | awk '$2 == "없음" && $1 !~ /^((wa|tg)-(hook|ids|token)|tg-user|kakao-hook|web|studio-key)$/ {print $1}' | tr '\n' ' ')"
 if [ -z "$CRED" ]; then echo "자격 증명: 확인하지 못했습니다 — CRM 가상 머신에서 sudo g9crm cred status"
 elif [ -z "${MISSING// /}" ]; then echo "자격 증명: (WhatsApp · Telegram · 웹 함수 외) 모두 등록됨 — sudo g9crm status 로 확인"
 else
@@ -639,6 +639,6 @@ else
   for s in $MISSING; do case $s in
     anthropic) echo "  sudo g9crm cred set anthropic     회사 Claude API 키(문의 해석)" ;;
     mq) echo "  (mq 는 이 명령을 다시 실행하면 옮겨짐)" ;;
-    db|ingest-db|tg-ingest-db) echo "  ($s 가 없으면 설치가 잘못된 것 — 이 명령을 다시 실행하세요)" ;;
+    db|ingest-db|tg-ingest-db|kakao-ingest-db) echo "  ($s 가 없으면 설치가 잘못된 것 — 이 명령을 다시 실행하세요)" ;;
   esac; done
 fi

@@ -1,0 +1,48 @@
+[Unit]
+Description=G9 CRM KakaoTalk webhook (127.0.0.1:8795, behind caddy)
+After=network-online.target postgresql.service postgresql@16-main.service
+Wants=network-online.target
+# installed but off until kakao-hook.env holds the webhook secret (KAKAO_WEBHOOK_SECRET); it also needs the insert-only
+# database role crm_kakao_ingest (kakao-ingest-db.env). It checks the X-Kakao-Webhook-Secret header or the ?token=
+# parameter and keeps each event for a later worker; it holds no Kakao or dealer API key and sends nothing.
+ConditionPathExists=/srv/g9-crm/.creds/kakao-hook.env
+ConditionPathExists=/srv/g9-crm/.creds/kakao-ingest-db.env
+
+[Service]
+Type=simple
+# its own throw-away uid, not g9crm (and not the other webhooks'): the internet-facing process cannot read
+# /proc/<pid>/environ of the g9crm services (admin · sync · workers hold CRM_DATABASE_URL of the owner role). It writes
+# nothing; systemd reads the root-only EnvironmentFiles before it drops to that uid.
+DynamicUser=yes
+# no db.env (role crm) and no API key: CRM_KAKAO_INGEST_DATABASE_URL may only insert into crm_kakao_inbox
+EnvironmentFile=/etc/g9-crm/crm.env
+EnvironmentFile=/srv/g9-crm/.creds/kakao-ingest-db.env
+EnvironmentFile=/srv/g9-crm/.creds/kakao-hook.env
+WorkingDirectory=/srv/g9-crm/app
+ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js kakao-webhook --host 127.0.0.1 --port 8795
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+# hardening: read-only system, no home directories, no privilege gain; the database is reached over 127.0.0.1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

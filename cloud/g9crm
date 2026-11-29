@@ -3,7 +3,7 @@
 #   status                     서비스 · 버킷 · 승인자 · AAA 검색 · 웹 게시 인계 · STUDIO(웹 시안) · 메시지 단계 · WhatsApp ·
 #                              Telegram 웹훅 · 전용 주소(Google 로그인) · 연결 · 회사 계정 · ERP 접속 포인트 · ERP 원장(판매자 계좌 끝 4자리) · 정형 문구 ·
 #                              자격 증명 · 마지막 동기화
-#   log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage|caddy]   로그 실시간 보기
+#   log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage|kakao-webhook|caddy]   로그 실시간 보기
 #                              (Ctrl+C로 끝, 없으면 CRM 전부)
 #   restart                    켜져 있는 서비스 다시 시작
 #   cred status                자격 증명 있음/없음 (값은 표시하지 않음)
@@ -16,6 +16,8 @@
 #                              (@사용자 이름 · 표시 이름 · Business Mode · 웹훅)을 보여 주고 yes 를 받음 → 웹훅 비밀 값
 #                              새로 만듦 → Telegram 웹훅 · 수신 서비스 켬 → 웹훅 등록(tg webhook)
 #                              (받기만 — 발송은 꺼진 채 TG_SEND_ENABLED=false)
+#   cred set kakao             카카오톡 웹훅 비밀 값을 새로 만듦 → 카카오톡 웹훅(127.0.0.1:8795) 켬 → 보내는 쪽(상담톡 딜러사)에
+#                              넣을 웹훅 주소를 한 번 보여 줌 (받기만 — 발송 없음 · API 키 없음)
 #   cred set tg-user           회사 Telegram 계정 세션(MTProto — 연락처를 ERP 바이어와 잇기 · 승인한 메시지 발송): 먼저 설명 →
 #                              api_id · api_hash(화면에 안 보임) · 전화번호 → 로그인 코드(보통 Telegram 앱 · 아니면 SMS ·
 #                              이메일)(· 2단계 비밀번호) → 그 계정을 보여 주고 yes → (있던 세션은 이때 로그아웃) →
@@ -133,7 +135,7 @@ RUN_AS="${RUN_AS:-g9crm}"
 TG_RUN_AS="${TG_RUN_AS:-g9crm-tg}"
 CREDS="$CRM_ROOT/.creds"
 CLI="$CRM_ROOT/app/packages/agent/dist/cli.js"
-UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user g9-crm-web-posts g9-crm-studio g9-crm-stage"
+UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user g9-crm-web-posts g9-crm-studio g9-crm-stage g9-crm-kakao-webhook"
 # `erp import <file>`: where the private copy for crm goes (tmpfs — the ledger never lands on the disk a second time)
 IMPORT_DIR="${IMPORT_DIR:-/run}"
 # `tg contacts`: seconds between the request and the status shown (the service looks every 5 s)
@@ -152,6 +154,8 @@ TG_PREV_MARK="$CRM_ROOT/.tg-webhook-prev"
 #   wa-token.env      WA_ACCESS_TOKEN                                   wa subscribe · wa sync · wa status only
 #   tg-ingest-db.env  CRM_TG_INGEST_DATABASE_URL (role crm_tg_ingest)   Telegram webhook only (insert into crm_tg_inbox)
 #   tg-hook.env       TG_WEBHOOK_SECRET (64 hex, made by cred set)      Telegram webhook · tg webhook
+#   kakao-ingest-db.env CRM_KAKAO_INGEST_DATABASE_URL (role crm_kakao_ingest) KakaoTalk webhook only (insert into crm_kakao_inbox)
+#   kakao-hook.env    KAKAO_WEBHOOK_SECRET (64 hex, made by cred set)   KakaoTalk webhook
 #   tg-token.env      TG_BOT_TOKEN                                      tg-worker · tg webhook [off] · tg status only —
 #                                                                       never the webhook, never `status` (`cred set
 #                                                                       telegram` hands the typed token to tg-botinfo
@@ -292,6 +296,7 @@ cred_status() {
   printf '%-13s %s\n' db "$(have db)" ingest-db "$(have ingest-db)" anthropic "$(have anthropic)" \
     wa-hook "$(have wa-hook)" wa-ids "$(have wa-ids)" wa-token "$(have wa-token)" \
     tg-ingest-db "$(have tg-ingest-db)" tg-hook "$(have tg-hook)" tg-token "$(have tg-token)" tg-user "$(have tg-user)" \
+    kakao-ingest-db "$(have kakao-ingest-db)" kakao-hook "$(have kakao-hook)" \
     mq "$(have mq)" web "$(have web)" studio-key "$(have studio-key)"
 }
 
@@ -1680,9 +1685,9 @@ case "${1:-}" in
   log)
     case "${2:-}" in
       "") exec journalctl -u 'g9-crm-*' -f -n 50 --no-pager ;;
-      admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage) exec journalctl -u "g9-crm-$2" -f -n 50 --no-pager ;;
+      admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage|kakao-webhook) exec journalctl -u "g9-crm-$2" -f -n 50 --no-pager ;;
       caddy) exec journalctl -u caddy -f -n 50 --no-pager ;;
-      *) echo "sudo g9crm log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage|caddy]"; exit 2 ;;
+      *) echo "sudo g9crm log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage|kakao-webhook|caddy]"; exit 2 ;;
     esac ;;
   restart)
     for u in $UNITS; do systemctl is-enabled --quiet "$u" 2>/dev/null && systemctl restart "$u" && echo "다시 시작: $u"; done; true ;;
@@ -1762,6 +1767,21 @@ case "${1:-}" in
           echo "웹훅은 아직 등록하지 않았습니다 — $WHY"
           echo "다음: 그 뒤 sudo g9crm tg webhook (새 비밀 값은 등록해야 맞습니다 — 그 전에 Telegram 이 보내는 것은 거절됨)"
         fi ;;
+      "set kakao")
+        [ -s "$CREDS/kakao-ingest-db.env" ] || { echo "카카오톡 웹훅 DB 계정(kakao-ingest-db.env)이 없습니다 — Cloud Shell 에서 bootstrap 을 다시 실행하세요. 저장하지 않았습니다."; exit 1; }
+        SECRET="$(openssl rand -hex 32)"
+        [[ "$SECRET" =~ ^[0-9a-f]{64}$ ]] || { unset SECRET; echo "웹훅 비밀 값을 만들지 못했습니다(openssl) — 저장하지 않았습니다."; exit 1; }
+        write_secret_env "$CREDS/kakao-hook.env" "KAKAO_WEBHOOK_SECRET=$SECRET"
+        echo "저장했습니다(kakao-hook.env). 전에 쓰던 비밀 값은 이제 거절됩니다."
+        systemctl enable g9-crm-kakao-webhook >/dev/null 2>&1
+        systemctl restart g9-crm-kakao-webhook
+        echo "카카오톡 웹훅 다시 시작 (127.0.0.1:8795 — 비밀 값이 맞는 JSON 만 보관 · 받기만)"
+        URL="$(setting CRM_PUBLIC_URL)"
+        echo "보내는 쪽(상담톡 딜러사 웹훅 설정)에 아래 둘 중 하나로 넣으세요 — 이 값은 지금 한 번만 보여 줍니다:"
+        if [ -n "$URL" ]; then echo "  주소: $URL/webhooks/kakao?token=$SECRET"
+        else echo "  주소: <공개 주소>/webhooks/kakao?token=$SECRET  (공개 주소가 없습니다 — Cloud Shell 에서 WEBHOOK_MODE 를 붙여 bootstrap 을 다시 실행)"; fi
+        echo "  또는 주소 …/webhooks/kakao + 헤더 X-Kakao-Webhook-Secret: $SECRET"
+        unset SECRET ;;
       "set tg-user") tg_user_set ;;
       "clear tg-user") tg_user_clear ;;
       "set studio-key") studio_key_set ;;
@@ -1803,7 +1823,7 @@ case "${1:-}" in
         if systemctl is-enabled --quiet g9-crm-sync 2>/dev/null; then systemctl restart g9-crm-sync && echo "g9-crm-sync 다시 시작 (MQ 검색 켬)"; fi
         { systemctl enable g9-crm-studio >/dev/null 2>&1 && systemctl restart g9-crm-studio && echo "g9-crm-studio 켬 (웹 시안 — MQ /studio)"; } || true
         if systemctl is-enabled --quiet g9-crm-admin 2>/dev/null; then systemctl restart g9-crm-admin && echo "g9-crm-admin 다시 시작 (웹 시안 요청)"; fi ;;
-      *) echo "sudo g9crm cred status | cred set anthropic | cred set wa-hook | cred set wa | cred set telegram | cred set tg-user | cred clear tg-user | cred set web | cred set studio-key | cred clear studio-key | cred import-mq"; exit 2 ;;
+      *) echo "sudo g9crm cred status | cred set anthropic | cred set wa-hook | cred set wa | cred set telegram | cred set kakao | cred set tg-user | cred clear tg-user | cred set web | cred set studio-key | cred clear studio-key | cred import-mq"; exit 2 ;;
     esac ;;
   wa)
     case "${2:-}" in

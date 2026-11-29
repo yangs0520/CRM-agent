@@ -238,7 +238,11 @@ describe("caddy templates", () => {
       // and the handshake query carries the verify token, /connect/ the one-time link)
       expect(t.split("\n").filter((l) => /^\s*log\b/u.test(l))).toEqual(["\tlog default {"]);
       expect(t).toContain("\t\texclude http.log.error\n");
-      expect(t.match(/reverse_proxy/gu)).toHaveLength(3);
+      expect(t.match(/reverse_proxy/gu)).toHaveLength(4);
+      // KakaoTalk: its own route and port, between Telegram's and /connect/*
+      expect(t).toContain("\thandle /webhooks/kakao {\n\t\trequest_body {\n\t\t\tmax_size 1MiB\n\t\t}\n\t\treverse_proxy 127.0.0.1:8795\n\t}\n");
+      expect(t.indexOf("handle /webhooks/kakao {")).toBeGreaterThan(t.indexOf(TG_ROUTE));
+      expect(t.indexOf("handle /webhooks/kakao {")).toBeLessThan(t.indexOf("handle /connect/* {"));
       // Telegram: one more route next to WhatsApp's, ahead of /connect/*
       expect(t).toContain(TG_ROUTE);
       expect(t.indexOf(TG_ROUTE)).toBeGreaterThan(t.indexOf("handle /webhooks/whatsapp {"));
@@ -491,6 +495,15 @@ describe("systemd units", () => {
     expect(values(u, "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/anthropic.env", "/srv/g9-crm/.creds/wa-ids.env"]);
   });
 
+  it("KakaoTalk webhook: the secret and its own insert-only role on 127.0.0.1:8795; no db.env, no API key", () => {
+    const u = unit("g9-crm-kakao-webhook.service");
+    expect(values(u, "Description")).toEqual(["G9 CRM KakaoTalk webhook (127.0.0.1:8795, behind caddy)"]);
+    expect(values(u, "ConditionPathExists")).toEqual(["/srv/g9-crm/.creds/kakao-hook.env", "/srv/g9-crm/.creds/kakao-ingest-db.env"]);
+    expect(values(u, "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "/srv/g9-crm/.creds/kakao-ingest-db.env", "/srv/g9-crm/.creds/kakao-hook.env"]);
+    expect(values(u, "ExecStart")).toEqual(["/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js kakao-webhook --host 127.0.0.1 --port 8795"]);
+    expect(values(u, "DynamicUser")).toEqual(["yes"]);
+  });
+
   it("Telegram webhook: the secret and its own insert-only role on 127.0.0.1:8793; no db.env, no bot token", () => {
     const u = unit("g9-crm-tg-webhook.service");
     expect(values(u, "Description")).toEqual(["G9 CRM Telegram webhook (127.0.0.1:8793, behind caddy)"]);
@@ -577,6 +590,7 @@ describe("systemd units", () => {
   it("every unit has the hardening block and reads neither the old wa.env nor a token file it does not need; each webhook and the company account have their own uid", () => {
     expect(UNIT_FILES.sort()).toEqual([
       "g9-crm-admin.service",
+      "g9-crm-kakao-webhook.service",
       "g9-crm-stage.service",
       "g9-crm-studio.service",
       "g9-crm-sync.service",
@@ -591,7 +605,7 @@ describe("systemd units", () => {
     expect(hardening).toHaveLength(19);
     for (const f of UNIT_FILES) {
       const u = unit(f);
-      if (f === "g9-crm-wa-webhook.service" || f === "g9-crm-tg-webhook.service" || f === "g9-crm-tg-user.service" || f === "g9-crm-studio.service") {
+      if (f === "g9-crm-wa-webhook.service" || f === "g9-crm-tg-webhook.service" || f === "g9-crm-kakao-webhook.service" || f === "g9-crm-tg-user.service" || f === "g9-crm-studio.service") {
         // the internet-facing processes must not share g9crm's uid (they could read the other services' environ), nor
         // the one holding the company Telegram account's session or (kit 0.12.11) the STUDIO 승인키 (the others could read it)
         expect(values(u, "DynamicUser")).toEqual(["yes"]);
@@ -611,6 +625,8 @@ describe("systemd units", () => {
       expect([f, files.includes("tg-token.env")]).toEqual([f, f === "g9-crm-tg-worker.service"]);
       expect([f, files.includes("tg-hook.env")]).toEqual([f, f === "g9-crm-tg-webhook.service"]);
       expect([f, files.includes("tg-ingest-db.env")]).toEqual([f, f === "g9-crm-tg-webhook.service"]);
+      expect([f, files.includes("kakao-hook.env")]).toEqual([f, f === "g9-crm-kakao-webhook.service"]);
+      expect([f, files.includes("kakao-ingest-db.env")]).toEqual([f, f === "g9-crm-kakao-webhook.service"]);
       expect([f, files.includes("ingest-db.env")]).toEqual([f, f === "g9-crm-wa-webhook.service"]);
       expect([f, files.includes("db.env")]).toEqual([f, !f.includes("webhook")]);
       expect([f, /\btg-token\.env\b/u.test(u)]).toEqual([f, f === "g9-crm-tg-worker.service"]);
@@ -649,7 +665,7 @@ describe("systemd units", () => {
 // ------------------------------------------------------------------ ingest grants on PostgreSQL 16
 
 /** The SQL setup_crm_vm.sh runs for one webhook role after every migration (lines strictly between the markers). */
-function grantsSql(name: "ingest-grants" | "tg-ingest-grants"): string {
+function grantsSql(name: "ingest-grants" | "tg-ingest-grants" | "kakao-ingest-grants"): string {
   const lines = readFileSync(SETUP, "utf8").split("\n");
   const a = lines.indexOf(`# BEGIN ${name}`);
   const b = lines.indexOf(`# END ${name}`);
@@ -664,6 +680,22 @@ function grantsSql(name: "ingest-grants" | "tg-ingest-grants"): string {
 }
 const ingestGrantsSql = () => grantsSql("ingest-grants");
 const tgGrantsSql = () => grantsSql("tg-ingest-grants");
+
+describe("setup_crm_vm.sh: the KakaoTalk webhook role", () => {
+  it("may insert into crm_kakao_inbox and read back the id, nothing else", () => {
+    const sql = grantsSql("kakao-ingest-grants");
+    const grants = sql.split("\n").filter((l) => l.startsWith("GRANT "));
+    expect(grants).toEqual([
+      "GRANT CONNECT ON DATABASE crm TO crm_kakao_ingest;",
+      "GRANT USAGE ON SCHEMA public TO crm_kakao_ingest;",
+      "GRANT INSERT ON TABLE crm_kakao_inbox TO crm_kakao_ingest;",
+      "GRANT SELECT (id) ON TABLE crm_kakao_inbox TO crm_kakao_ingest;",
+      "GRANT USAGE ON SEQUENCE crm_kakao_inbox_id_seq TO crm_kakao_ingest;",
+    ]);
+    expect(sql).toContain("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM crm_kakao_ingest;");
+    expect(sql).not.toMatch(/crm_(wa|tg)_/u);
+  });
+});
 
 // the ingest role's insert, exactly as the Telegram webhook sends it: no conflict target (the role cannot read update_id)
 const TG_INSERT = "INSERT INTO crm_tg_inbox (update_id, raw) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id::text AS id";
@@ -1039,7 +1071,7 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
     }
   });
 
-  it("install_units installs all ten units and turns each service on only with its credential files (Telegram: secret + ingest role, token; the company account: its session, made root-only 0600 - last; web posts: web.env with its switch on - a web.env without it stays on after a 0.11.x install only; web drafts: mq.env; message stages: the Claude key)", () => {
+  it("install_units installs all eleven units and turns each service on only with its credential files (Telegram: secret + ingest role, token; the company account: its session, made root-only 0600 - last; web posts: web.env with its switch on - a web.env without it stays on after a 0.11.x install only; web drafts: mq.env; message stages: the Claude key)", () => {
     const root = tmp("g9-install-units-");
     try {
       const bin = join(root, "bin");
@@ -1060,21 +1092,21 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       // the web line's services (web.env · mq.env) come before the company account, which may wait for a lock
       const webOff = [...off("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-stage")];
       // a fresh install: nothing but admin and sync
-      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...off("g9-crm-tg-webhook"), ...off("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
+      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...off("g9-crm-tg-webhook"), ...off("g9-crm-kakao-webhook"), ...off("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
       expect(readdirSync(join(root, "units")).sort()).toEqual(UNIT_FILES.slice().sort());
       for (const f of UNIT_FILES) expect(readFileSync(join(root, "units", f), "utf8")).toBe(unit(f));
       expect(readFileSync(join(root, "usr-bin/g9crm"), "utf8")).toBe(readFileSync(G9CRM, "utf8"));
       // the Telegram secret alone (no ingest role yet: an old install): the webhook stays off; an empty token file too
       writeFileSync(join(creds, "tg-hook.env"), `TG_WEBHOOK_SECRET=${TG_SECRET}\n`);
       writeFileSync(join(creds, "tg-token.env"), "");
-      expect(install().slice(-6)).toEqual([...off("g9-crm-tg-webhook"), ...off("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
+      expect(install().slice(-7)).toEqual([...off("g9-crm-tg-webhook"), ...off("g9-crm-kakao-webhook"), ...off("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
       // with the role and the token: both on; the WhatsApp services are not touched by the Telegram files
       writeFileSync(join(creds, "tg-ingest-db.env"), TG_INGEST_URL);
       writeFileSync(join(creds, "tg-token.env"), `TG_BOT_TOKEN=${TG_TOKEN}\n`);
-      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...on("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
+      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...on("g9-crm-tg-webhook"), ...off("g9-crm-kakao-webhook"), ...on("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
       // the token without the secret: the worker only
       rmSync(join(creds, "tg-hook.env"));
-      expect(install().slice(-7)).toEqual([...off("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
+      expect(install().slice(-8)).toEqual([...off("g9-crm-tg-webhook"), ...off("g9-crm-kakao-webhook"), ...on("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
       // the company account's session (cred set tg-user): an empty file is none; a real one turns its service on (a
       // restart: the old process stops before the new one starts) and is made root-only 0600 whatever wrote it - like
       // every credential file; the bot's services do not depend on it
@@ -1083,7 +1115,7 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       writeFileSync(join(creds, "tg-user.env"), TG_USER_FILE);
       chmodSync(join(creds, "tg-user.env"), 0o644);
       chmodSync(join(creds, "tg-token.env"), 0o640);
-      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...off("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker"), ...webOff, ...on("g9-crm-tg-user")]);
+      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...off("g9-crm-tg-webhook"), ...off("g9-crm-kakao-webhook"), ...on("g9-crm-tg-worker"), ...webOff, ...on("g9-crm-tg-user")]);
       for (const f of ["tg-user.env", "tg-token.env", "tg-ingest-db.env"]) expect([f, mode(join(creds, f)), statSync(join(creds, f)).uid]).toEqual([f, 0o600, userInfo().uid]);
       expect(readFileSync(join(creds, "tg-user.env"), "utf8")).toBe(TG_USER_FILE);
       rmSync(join(creds, "tg-user.env"));
@@ -1732,6 +1764,8 @@ describe("g9crm (G9CRM_LIB=1)", () => {
         ["tg-hook", "없음"],
         ["tg-token", "있음"],
         ["tg-user", "없음"],
+        ["kakao-ingest-db", "없음"],
+        ["kakao-hook", "없음"],
         ["mq", "없음"],
         ["web", "없음"],
         // kit 0.12.11: the STUDIO 승인키 the dedicated address's [사진 페이지 승인] uses (cred set studio-key)
