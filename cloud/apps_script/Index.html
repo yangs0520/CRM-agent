@@ -177,6 +177,44 @@ button.small, button.btn.small { min-height: 34px; padding: 4px 10px; font-size:
 /* a buyer card (contracts table) in the right column: wider */
 .chat.wide-info { grid-template-columns: 310px minmax(0, 1fr) 400px; }
 .chat.wide-info.info-closed { grid-template-columns: 310px minmax(0, 1fr); }
+/* ── 채널 선택 (WhatsApp | Telegram) 및 화면 컨트롤 (2개 분할 | 1개 활성화/1개 비활성화) ── */
+.chat.split-view { grid-template-columns: 280px minmax(0, 1fr) 290px; }
+.chat.split-view.info-closed { grid-template-columns: 280px minmax(0, 1fr); }
+.chat.split-view.wide-info { grid-template-columns: 280px minmax(0, 1fr) 360px; }
+.chat.split-view.wide-info.info-closed { grid-template-columns: 280px minmax(0, 1fr); }
+.chan-ctrl { margin: 10px 0 6px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-soft); display: flex; flex-direction: column; gap: 6px; }
+.chan-ctrl-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.chan-ctrl-lbl { font-size: 11px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.chan-btn { flex: 1 1 100px; min-width: 0; min-height: 34px; padding: 4px 9px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: space-between; gap: 5px; }
+.chan-btn:hover { background: var(--surface-hover); }
+.chan-btn .ch-name { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chan-btn .ch-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); }
+.chan-btn.wa.on { border-color: var(--success); background: var(--success-soft); color: var(--success); }
+.chan-btn.wa.on .ch-dot { background: var(--success); }
+.chan-btn.tg.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
+.chan-btn.tg.on .ch-dot { background: var(--accent); }
+.chan-btn.off { opacity: .62; background: var(--surface); color: var(--muted); border-style: dashed; }
+.chan-state { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: var(--surface-hover); color: var(--muted); white-space: nowrap; }
+.chan-btn.wa.on .chan-state { background: var(--surface); color: var(--success); }
+.chan-btn.tg.on .chan-state { background: var(--surface); color: var(--accent-ink); }
+.screen-ctrl { display: flex; gap: 5px; flex-wrap: wrap; width: 100%; }
+.screen-btn { flex: 1 1 110px; min-width: 0; min-height: 32px; padding: 4px 8px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--muted); font-size: 11.5px; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.screen-btn:hover { background: var(--surface-hover); color: var(--ink); }
+.screen-btn[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.screen-btn.reset { flex: 0 0 auto; padding: 4px 8px; }
+.chan-status-bar { font-size: 11px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; padding-top: 2px; border-top: 1px dashed var(--line); }
+.chan-status-bar strong { color: var(--ink); }
+.thread-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); height: 100%; min-height: 0; min-width: 0; background: var(--line-strong); gap: 1px; overflow: hidden; }
+.split-col { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--surface-soft); overflow: hidden; }
+.split-col.focused .split-pane-head { box-shadow: inset 0 -2px 0 var(--accent); }
+.split-col > section.thread { flex: 1; min-height: 0; }
+.split-pane-head { flex: none; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 12px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: 12px; min-height: 42px; }
+.split-pane-head.wa { border-top: 3px solid var(--success); }
+.split-pane-head.tg { border-top: 3px solid var(--accent); }
+.split-pane-title { font-weight: 700; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.split-pane-head.wa .split-pane-title { color: var(--success); }
+.split-pane-head.tg .split-pane-title { color: var(--accent-ink); }
+.split-cust-sel { width: auto; flex: 1 1 110px; min-width: 0; min-height: 30px; padding: 2px 8px; font-size: 12px; border-radius: 6px; }
 .inbox { display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-right: 1px solid var(--line); }
 .inbox-head { padding: 22px 18px 10px; }
 .inbox-head h2 { margin: 0; font-size: 22px; display: flex; align-items: center; gap: 8px; }
@@ -572,7 +610,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
 
 /* ── narrower screens ── */
 @media (max-width: 1180px) {
-  .chat, .chat.info-closed, .chat.wide-info, .chat.wide-info.info-closed { grid-template-columns: 290px minmax(0, 1fr); }
+  .chat, .chat.info-closed, .chat.wide-info, .chat.wide-info.info-closed, .chat.split-view, .chat.split-view.info-closed, .chat.split-view.wide-info, .chat.split-view.wide-info.info-closed { grid-template-columns: 270px minmax(0, 1fr); }
   .chat .info { position: absolute; top: 0; right: 0; bottom: 0; width: min(340px, 92%); box-shadow: var(--shadow); z-index: 6; }
   .chat.wide-info .info { width: min(440px, 94%); }
   .chat.info-closed .info { display: none; }
@@ -601,8 +639,9 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   .icon-btn { width: 38px; height: 38px; }
   main > section { padding: 16px 14px 28px; }
   footer { padding: 0 12px; }
-  .chat, .chat.info-closed, .chat.wide-info, .chat.wide-info.info-closed { grid-template-columns: minmax(0, 1fr); }
-  .chat[data-pane="list"] .thread, .chat[data-pane="thread"] .inbox { display: none; }
+  .chat, .chat.info-closed, .chat.wide-info, .chat.wide-info.info-closed, .chat.split-view, .chat.split-view.info-closed, .chat.split-view.wide-info, .chat.split-view.wide-info.info-closed { grid-template-columns: minmax(0, 1fr); }
+  .chat[data-pane="list"] .thread, .chat[data-pane="list"] .thread-split, .chat[data-pane="thread"] .inbox { display: none; }
+  .thread-split { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
   .chat .info, .chat.wide-info .info { width: 100%; }
   .thread-head.buyer-head .open-in { order: 5; width: 100%; }
   .scroll { padding: 12px 12px 8px; }
@@ -1413,7 +1452,7 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     photo_picks: null, marks: null, files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
   // acct: the approval cards whose '입금 계좌 = G9 계좌 확인' is ticked (by dispatch id)
   var UI = { tab: 'chat', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {}, acct: {}, inqOpen: null, inqLimit: PAGE, test: null, testId: '', testErr: '',
-    cust: null, pane: 'list', info: window.innerWidth > 1180, q: '', filter: 'all', drafts: {}, threadKey: '',
+    cust: null, custWa: null, custTg: null, chanMode: 'all', lastSingleChan: 'whatsapp', pane: 'list', info: window.innerWidth > 1180, q: '', filter: 'all', drafts: {}, threadKey: '', threadKeyWa: '', threadKeyTg: '',
     adhocLimit: PAGE, sphoto: null,
     logCust: null, logPane: 'list', logFilter: 'all', logQ: '', dealMode: 'customer', dealGroup: '', dealStage: 0, dealStatus: 'open', dlg: null,
     chatMode: 'chat', buyer: null, bq: '', bsort: storedSort(), btab: 'info', blimit: PAGE, bshown: false, listKey: '',
@@ -1859,8 +1898,104 @@ body.role-viewer [data-act="media-preview"] { display: none; }
   }
 
   /* ── 대화 ── */
+  function custChan(c) { return isTg(c) ? 'telegram' : 'whatsapp'; }
+  function firstOfChan(ch) {
+    var ids = model().order;
+    for (var i = 0; i < ids.length; i++) {
+      var c = model().cust[ids[i]];
+      if (c && custChan(c) === ch) return ids[i];
+    }
+    return null;
+  }
+  function syncChanSelection() {
+    var m = model();
+    if (UI.custWa && (!m.cust[UI.custWa] || custChan(m.cust[UI.custWa]) !== 'whatsapp')) UI.custWa = null;
+    if (UI.custTg && (!m.cust[UI.custTg] || custChan(m.cust[UI.custTg]) !== 'telegram')) UI.custTg = null;
+    if (UI.cust && m.cust[UI.cust]) {
+      if (custChan(m.cust[UI.cust]) === 'telegram') UI.custTg = UI.cust;
+      else UI.custWa = UI.cust;
+    }
+    if (!UI.custWa) UI.custWa = firstOfChan('whatsapp');
+    if (!UI.custTg) UI.custTg = firstOfChan('telegram');
+    if (UI.chanMode === 'whatsapp') {
+      UI.cust = UI.custWa;
+    } else if (UI.chanMode === 'telegram') {
+      UI.cust = UI.custTg;
+    } else if (UI.chanMode === 'split') {
+      if (!UI.cust || !m.cust[UI.cust]) UI.cust = UI.custWa || UI.custTg || null;
+    }
+  }
+  function chanCounts(mode) {
+    if (mode === 'buyer') {
+      var bs = buyerList(), wa = 0, tg = 0;
+      bs.forEach(function (b) {
+        if (buyerHasChan(b, 'whatsapp')) wa++;
+        if (buyerHasChan(b, 'telegram')) tg++;
+      });
+      return { wa: wa, tg: tg };
+    }
+    var ids = model().order, w = 0, t = 0;
+    ids.forEach(function (id) {
+      if (isTg(model().cust[id])) t++; else w++;
+    });
+    return { wa: w, tg: t };
+  }
+  function setChanMode(next) {
+    if (next === 'whatsapp' || next === 'telegram') UI.lastSingleChan = next;
+    UI.chanMode = next;
+    syncChanSelection();
+    if (UI.chatMode === 'buyer') {
+      UI.blimit = PAGE;
+      var list = shownBuyers();
+      if (UI.buyer && !list.some(function (b) { return b.code === UI.buyer; })) UI.buyer = (list[0] || {}).code || null;
+    }
+    var ul = $(UI.chatMode === 'buyer' ? 'buyerList' : 'contacts');
+    if (ul) ul.scrollTop = 0;
+    keepFocus(renderChat);
+  }
+  function chanCtrlBar(mode) {
+    var cnt = chanCounts(mode), cm = UI.chanMode;
+    var waOn = cm === 'whatsapp' || cm === 'split' || cm === 'all';
+    var tgOn = cm === 'telegram' || cm === 'split' || cm === 'all';
+    var isSingle = cm === 'whatsapp' || cm === 'telegram';
+    var isSplit = cm === 'split';
+    var waBtn = h('button', { type: 'button', class: 'chan-btn wa ' + (waOn ? 'on' : 'off'), 'data-chan-btn': 'whatsapp', 'aria-pressed': cm === 'whatsapp' || isSplit ? 'true' : 'false',
+      title: 'WhatsApp 활성화 (Telegram 비활성화)', onclick: function () { setChanMode('whatsapp'); } }, [
+      h('span', { class: 'ch-name' }, [h('span', { class: 'ch-dot' }), 'WhatsApp (' + cnt.wa + ')']),
+      h('span', { class: 'chan-state', text: waOn ? '활성' : '비활성' })
+    ]);
+    var tgBtn = h('button', { type: 'button', class: 'chan-btn tg ' + (tgOn ? 'on' : 'off'), 'data-chan-btn': 'telegram', 'aria-pressed': cm === 'telegram' || isSplit ? 'true' : 'false',
+      title: 'Telegram 활성화 (WhatsApp 비활성화)', onclick: function () { setChanMode('telegram'); } }, [
+      h('span', { class: 'ch-name' }, [h('span', { class: 'ch-dot' }), 'Telegram (' + cnt.tg + ')']),
+      h('span', { class: 'chan-state', text: tgOn ? '활성' : '비활성' })
+    ]);
+    var splitBtn = h('button', { type: 'button', class: 'screen-btn', 'data-screen-mode': 'split', 'aria-pressed': isSplit ? 'true' : 'false',
+      title: '화면 2개 분할: WhatsApp + Telegram 동시 활성화', onclick: function () { setChanMode(isSplit ? 'all' : 'split'); } }, ['화면: 2개 분할']);
+    var singleBtn = h('button', { type: 'button', class: 'screen-btn', 'data-screen-mode': 'single', 'aria-pressed': isSingle ? 'true' : 'false',
+      title: '화면 1개 활성화 / 1개 비활성화 (누르면 활성 채널 전환)', onclick: function () {
+        if (cm === 'whatsapp') setChanMode('telegram');
+        else if (cm === 'telegram') setChanMode('whatsapp');
+        else {
+          var cur = UI.cust && model().cust[UI.cust];
+          setChanMode(cur ? custChan(cur) : (UI.lastSingleChan || 'whatsapp'));
+        }
+      } }, ['화면: 1개 활성화/1개 비활성화']);
+    var resetBtn = cm !== 'all' ? h('button', { type: 'button', class: 'screen-btn reset', 'data-screen-mode': 'all', title: '전체 통합 보기로 복귀', onclick: function () { setChanMode('all'); } }, ['통합']) : null;
+    var statusText = isSplit ? '2개 분할 (WhatsApp 활성 + Telegram 활성)'
+      : cm === 'whatsapp' ? '1개 활성화 (WhatsApp 활성 · Telegram 비활성)'
+      : cm === 'telegram' ? '1개 활성화 (Telegram 활성 · WhatsApp 비활성)'
+      : '통합 보기 (채널 클릭 시 단독 활성 · 2개 분할 선택 가능)';
+    return h('div', { class: 'chan-ctrl', 'data-chan-ctrl': cm, role: 'region', 'aria-label': '메신저 채널 및 화면 분할 컨트롤' }, [
+      h('div', { class: 'chan-ctrl-row' }, [waBtn, tgBtn]),
+      h('div', { class: 'screen-ctrl' }, [splitBtn, singleBtn, resetBtn]),
+      h('div', { class: 'chan-status-bar', 'data-chan-status': cm }, [h('span', { text: statusText })])
+    ]);
+  }
   function matches(id) {
     var c = model().cust[id], q = UI.q.trim().toLowerCase(), f = UI.filter;
+    if (!c) return false;
+    if (UI.chanMode === 'whatsapp' && isTg(c)) return false;
+    if (UI.chanMode === 'telegram' && !isTg(c)) return false;
     if (f === 'open' && !openCount(id)) return false;
     if (f === 'window' && !windowOf(c).open) return false;
     if (f === 'deal' && !currentDeal(id)) return false;
@@ -1889,18 +2024,44 @@ body.role-viewer [data-act="media-preview"] { display: none; }
       ])
     ])]);
   }
-  function pickChat(id) { UI.cust = id; UI.pane = 'thread'; renderChat(); var ta = $('draftText'); if (ta && window.innerWidth > 760) ta.focus({ preventScroll: true }); }
-  function openChat(id) { UI.cust = id; UI.chatMode = 'chat'; UI.pane = 'thread'; setTab('chat'); }
+  function pickChat(id) {
+    var c = model().cust[id];
+    if (c) {
+      if (isTg(c)) UI.custTg = id; else UI.custWa = id;
+    }
+    UI.cust = id; UI.pane = 'thread'; renderChat();
+    var ta = $(UI.chanMode === 'split' && c ? 'draftText-' + custChan(c) : 'draftText');
+    if (ta && window.innerWidth > 760) ta.focus({ preventScroll: true });
+  }
+  function openChat(id) {
+    var c = model().cust[id];
+    if (c) {
+      var ch = custChan(c);
+      if (ch === 'telegram') UI.custTg = id; else UI.custWa = id;
+      if ((UI.chanMode === 'whatsapp' && ch !== 'whatsapp') || (UI.chanMode === 'telegram' && ch !== 'telegram')) UI.chanMode = ch;
+    }
+    UI.cust = id; UI.chatMode = 'chat'; UI.pane = 'thread'; setTab('chat');
+  }
   function renderContacts() {
     var ul = $('contacts'); if (!ul) return;
     clear(ul);
     var ids = model().order.filter(matches);
     if (!ids.length) ul.appendChild(h('li', null, [empty(model().order.length ? '조건에 맞는 고객이 없습니다' : '대화가 없습니다 — 메신저 연결 전이거나 최근 14일 메시지가 없음')]));
-    ids.forEach(function (id) { ul.appendChild(contactRow(id, id === UI.cust, pickChat)); });
+    ids.forEach(function (id) {
+      var pressed = UI.chanMode === 'split' ? (id === UI.custWa || id === UI.custTg) : id === UI.cust;
+      ul.appendChild(contactRow(id, pressed, pickChat));
+    });
   }
   function inboxPane() {
-    var ids = model().order, open = ids.filter(function (id) { return openCount(id) > 0; }).length;
-    var win = ids.filter(function (id) { return windowOf(model().cust[id]).open; }).length, deal = ids.filter(function (id) { return !!currentDeal(id); }).length;
+    var allIds = model().order.filter(function (id) {
+      var c = model().cust[id];
+      if (!c) return false;
+      if (UI.chanMode === 'whatsapp' && isTg(c)) return false;
+      if (UI.chanMode === 'telegram' && !isTg(c)) return false;
+      return true;
+    });
+    var open = allIds.filter(function (id) { return openCount(id) > 0; }).length;
+    var win = allIds.filter(function (id) { return windowOf(model().cust[id]).open; }).length, deal = allIds.filter(function (id) { return !!currentDeal(id); }).length;
     function chip(key, text, n) {
       return h('button', { type: 'button', class: 'chip', 'data-filter': key, 'aria-pressed': UI.filter === key ? 'true' : 'false', onclick: function () {
         var ul = $('contacts'); if (ul) ul.scrollTop = 0;   // another filter: its list from the top
@@ -1909,10 +2070,11 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     }
     return h('section', { class: 'inbox', 'aria-label': '고객 대화 목록' }, [
       h('div', { class: 'inbox-head' }, [
-        h('div', { class: 'inbox-top' }, [h('h2', null, ['대화', h('span', { class: 'count', text: String(ids.length) })]), modeSwitch()]),
+        h('div', { class: 'inbox-top' }, [h('h2', null, ['대화', h('span', { class: 'count', text: String(allIds.length) })]), modeSwitch()]),
+        chanCtrlBar('chat'),
         h('div', { class: 'search' }, [h('input', { type: 'search', id: 'chatSearch', placeholder: '이름 · 번호 끝 4자리 · 차량 · 국가 · 바이어', 'aria-label': '고객 찾기', value: UI.q,
           oninput: function (e) { UI.q = e.target.value; renderContacts(); } })]),
-        h('div', { class: 'chips' }, [chip('all', '전체', ids.length), chip('open', '미처리', open), chip('window', '창 열림', win), chip('deal', '거래 중', deal)])
+        h('div', { class: 'chips' }, [chip('all', '전체', allIds.length), chip('open', '미처리', open), chip('window', '창 열림', win), chip('deal', '거래 중', deal)])
       ]),
       h('ul', { class: 'contacts', id: 'contacts' })
     ]);
@@ -2422,9 +2584,46 @@ body.role-viewer [data-act="media-preview"] { display: none; }
       reqBox(key)
     ]);
   }
-  function threadPane() {
-    var id = UI.cust, c = id && model().cust[id];
-    if (!c) return h('section', { class: 'thread' }, [empty(model().order.length ? '왼쪽에서 고객을 고르세요' : '대화가 없습니다 — 메신저 연결 전')]);
+  function splitPaneHead(ch, isBuyer) {
+    var label = ch === 'telegram' ? 'Telegram' : 'WhatsApp';
+    var other = ch === 'telegram' ? 'WhatsApp' : 'Telegram';
+    var sel = null;
+    if (!isBuyer) {
+      var cids = model().order.filter(function (id) { return custChan(model().cust[id]) === ch; });
+      var curId = ch === 'telegram' ? UI.custTg : UI.custWa;
+      sel = cids.length ? h('select', { class: 'split-cust-sel', 'aria-label': label + ' 대화 고객 선택', onchange: function (ev) {
+        pickChat(ev.target.value);
+      } }, cids.map(function (id) {
+        var c = model().cust[id];
+        return h('option', { value: id, selected: id === curId, text: who(c) + (c.country ? ' · ' + str(c.country).toUpperCase() : '') });
+      })) : h('span', { class: 'muted', text: '대화 고객 없음' });
+    }
+    return h('div', { class: 'split-pane-head ' + (ch === 'telegram' ? 'tg' : 'wa'), 'data-split-head': ch }, [
+      h('span', { class: 'split-pane-title' }, [label + ' 대화창', h('span', { class: 'pill ok', text: '활성' })]),
+      sel,
+      h('span', { class: 'sp' }),
+      h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'only-' + ch, title: label + ' 1개 활성화 (' + other + ' 비활성화)',
+        onclick: function () { setChanMode(ch); } }, ['1개 활성화 (단독)'])
+    ]);
+  }
+  function chatSplitThreads() {
+    var waId = UI.custWa, tgId = UI.custTg;
+    return h('div', { class: 'thread-split', 'data-split-view': 'chat' }, [
+      h('div', { class: 'split-col' + (UI.cust && UI.cust === waId ? ' focused' : ''), 'data-split-pane': 'whatsapp', onclick: function () { if (waId && UI.cust !== waId) { UI.cust = waId; } } }, [
+        splitPaneHead('whatsapp', false),
+        threadPane(waId, 'whatsapp')
+      ]),
+      h('div', { class: 'split-col' + (UI.cust && UI.cust === tgId ? ' focused' : ''), 'data-split-pane': 'telegram', onclick: function () { if (tgId && UI.cust !== tgId) { UI.cust = tgId; } } }, [
+        splitPaneHead('telegram', false),
+        threadPane(tgId, 'telegram')
+      ])
+    ]);
+  }
+  function threadPane(cidOpt, splitChan) {
+    var id = cidOpt !== undefined ? cidOpt : UI.cust, c = id && model().cust[id];
+    var sfx = splitChan ? '-' + splitChan : '';
+    var chLabel = splitChan === 'whatsapp' ? 'WhatsApp' : splitChan === 'telegram' ? 'Telegram' : (UI.chanMode === 'whatsapp' ? 'WhatsApp' : UI.chanMode === 'telegram' ? 'Telegram' : '');
+    if (!c) return h('section', { class: 'thread', 'data-thread-chan': splitChan || null }, [empty(chLabel ? chLabel + ' 대화가 없습니다 — 최근 14일 수신 메시지가 없거나 연결 전' : model().order.length ? '왼쪽에서 고객을 고르세요' : '대화가 없습니다 — 메신저 연결 전')]);
     var w = windowOf(c), d = currentDeal(id);
     var head = h('header', { class: 'thread-head' }, [
       h('button', { type: 'button', class: 'icon-btn mobile-only', 'aria-label': '대화 목록으로', onclick: function () { UI.pane = 'list'; renderChat(); } }, [icon('back')]),
@@ -2434,7 +2633,11 @@ body.role-viewer [data-act="media-preview"] { display: none; }
         h('span', { class: 'muted', text: [countryName(c.country), langName(c.lang), c.phone_last4 ? '…' + c.phone_last4 : c.tg_last4 ? 'TG …' + c.tg_last4 : ''].filter(Boolean).join(' · ') })]),
       windowPill(w),
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 로그', title: '고객 로그', onclick: function () { UI.logCust = id; UI.logPane = 'detail'; setTab('logs'); } }, [icon('log')]),
-      h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 · 거래 정보', title: '고객 · 거래 정보', 'aria-pressed': UI.info ? 'true' : 'false', 'data-act': 'info', onclick: function () { UI.info = !UI.info; renderChat(); } }, [icon('panel')])
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 · 거래 정보', title: '고객 · 거래 정보', 'aria-pressed': UI.info && UI.cust === id ? 'true' : 'false', 'data-act': 'info', onclick: function () {
+        if (splitChan && UI.cust !== id) { UI.cust = id; UI.info = true; }
+        else { UI.info = !UI.info; }
+        renderChat();
+      } }, [icon('panel')])
     ]);
     // kit 0.12.9: the deal by its chain number (else its title); no deal in progress: [새 거래] only for a customer with an inquiry
     var strip = d
@@ -2444,7 +2647,7 @@ body.role-viewer [data-act="media-preview"] { display: none; }
       : canMakeDeal(id) ? h('button', { type: 'button', class: 'deal-strip', 'data-act': 'new-deal', onclick: function () { dealCreateDialog(id, {}); } }, [h('span', { class: 'muted', text: '진행 중인 거래 없음' }), h('span', { class: 'sp' }), icon('plus'), '새 거래'])
       : h('div', { class: 'deal-strip', 'data-need-inq': '' }, [h('span', { class: 'muted', text: '진행 중인 거래 없음' }), h('span', { class: 'muted why', title: DEAL_NO_INQ, text: DEAL_NO_INQ }),
           h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'new-deal', disabled: true, title: DEAL_NO_INQ }, [icon('plus'), '새 거래'])]);
-    var scroll = h('div', { class: 'scroll', id: 'threadScroll', 'aria-live': 'polite' });
+    var scroll = h('div', { class: 'scroll', id: 'threadScroll' + sfx, 'aria-live': 'polite' });
     var items = threadItems(id), lastDay = '';
     if (!items.length) scroll.appendChild(empty('최근 14일 메시지가 없습니다'));
     items.forEach(function (it) {
@@ -2453,17 +2656,18 @@ body.role-viewer [data-act="media-preview"] { display: none; }
       var n = it.t === 'msg' ? msgBubble(it.x) : it.t === 'disp' ? dispBubble(it.x) : it.t === 'inq' ? inqStrip(it.x) : h('div', { class: 'sys' }, [h('span', { text: eventText(it.x) + ' · ' + actorName(it.x.actor) + ' · ' + hm(it.at) })]);
       (Array.isArray(n) ? n : [n]).forEach(function (el) { scroll.appendChild(el); });
     });
-    return h('section', { class: 'thread', 'aria-label': nameOf(c) + ' 대화' }, [head, strip, scroll, composer(id, c, w)]);
+    return h('section', { class: 'thread', 'data-thread-chan': splitChan || null, 'aria-label': nameOf(c) + ' 대화' }, [head, strip, scroll, composer(id, c, w, splitChan)]);
   }
-  function composer(id, c, w) {
+  function composer(id, c, w, splitChan) {
+    var sfx = splitChan ? '-' + splitChan : '';
     var key = 'c:' + id + ':draft', revoked = c.consent === 'revoked', tg = !!w.tg, tgOn = tg && tgSend();
     // a Telegram customer: no window - the draft is refused only while Telegram sending is off (or after an opt-out)
     var closed = tg ? !tgOn : !w.open;
-    var count = h('span', { class: 'muted', id: 'draftCount', text: Array.from(UI.drafts[id] || '').length + ' / ' + DRAFT_MAX + '자' });
-    var ta = h('textarea', { id: 'draftText', maxlength: String(DRAFT_MAX), rows: '2', 'aria-label': '보낼 메시지', disabled: closed || revoked,
+    var count = h('span', { class: 'muted', id: 'draftCount' + sfx, text: Array.from(UI.drafts[id] || '').length + ' / ' + DRAFT_MAX + '자' });
+    var ta = h('textarea', { id: 'draftText' + sfx, maxlength: String(DRAFT_MAX), rows: '2', 'aria-label': '보낼 메시지', disabled: closed || revoked,
       placeholder: revoked ? '수신 거부한 고객 — 보낼 수 없습니다' : tg ? (tgOn ? (sendNowOk() ? tgComposerNow() : TG_COMPOSER_ON) : TG_COMPOSER_OFF) : closed ? '24시간 창이 닫혀 자유 메시지를 쓸 수 없습니다' : '메시지 입력 — [승인 요청] 뒤 발송 승인에서 승인해야 나갑니다',
       value: UI.drafts[id] || '', oninput: function (e) { UI.drafts[id] = e.target.value; count.textContent = Array.from(e.target.value).length + ' / ' + DRAFT_MAX + '자'; } });
-    var go = h('button', { type: 'button', class: 'btn primary', id: 'draftSend', 'data-act': 'draft', disabled: closed || revoked || busy(key) }, ['승인 요청', icon('arrow')]);
+    var go = h('button', { type: 'button', class: 'btn primary', id: 'draftSend' + sfx, 'data-act': 'draft', disabled: closed || revoked || busy(key) }, ['승인 요청', icon('arrow')]);
     go.addEventListener('click', function () {
       var text = str(UI.drafts[id]).trim();
       if (!text) { UI.req[key] = { status: 'fail', error: '보낼 메시지를 입력하세요' }; renderChat(); return; }
@@ -2667,42 +2871,61 @@ body.role-viewer [data-act="media-preview"] { display: none; }
   }
   function renderChat() {
     var box = $('tab-chat'), prev = $('threadScroll'), top = prev ? prev.scrollTop : 0;
+    var prevWa = $('threadScroll-whatsapp'), topWa = prevWa ? prevWa.scrollTop : 0;
+    var prevTg = $('threadScroll-telegram'), topTg = prevTg ? prevTg.scrollTop : 0;
     keepPlace();
     UI.drawnDay = todayKey();
     if (!S.messages && !S.customers && !S.approvals && !S.buyers) { clear(box); box.appendChild(empty(S.files.messages === null ? 'VM 이 아직 메시지 파일을 올리지 않았습니다 (state/messages.json).' : '불러오는 중…')); return; }
     var buyerMode = UI.chatMode === 'buyer', sel, chat = box.querySelector('div.chat[data-mode="buyer"]');
+    var isSplit = UI.chanMode === 'split', singleFilter = UI.chanMode === 'whatsapp' || UI.chanMode === 'telegram' ? UI.chanMode : null;
     if (buyerMode) {
       // 바이어: every ERP buyer (buyers.json) - the merged conversation of its customers and the buyer card
       if (UI.buyer && !buyerByCode(UI.buyer)) UI.buyer = null;
       if (!UI.buyer && window.innerWidth > 760) UI.buyer = (shownBuyers()[0] || {}).code || null;
       sel = UI.buyer;
-      if (chat && $('buyerList') && UI.listKey === listKey()) {
+      var buyerCenter = isSplit ? buyerSplitThreads() : buyerThread(singleFilter);
+      if (chat && $('buyerList') && UI.listKey === listKey() && chat.getAttribute('data-chan-mode') === UI.chanMode) {
         // a pick, a card tab, the info pane - no new files, search, sort or day: the list stays as it is (its rows,
         // however many 더 보기 added, its place and focus); only the conversation and the info pane are drawn again
-        chat.className = 'chat wide-info' + (UI.info ? '' : ' info-closed');
+        chat.className = 'chat wide-info' + (isSplit ? ' split-view' : '') + (UI.info ? '' : ' info-closed');
         chat.setAttribute('data-pane', UI.buyer ? UI.pane : 'list');
-        chat.replaceChild(buyerThread(), chat.querySelector('section.thread'));
+        var oldCenter = chat.querySelector('div.thread-split') || chat.querySelector('section.thread');
+        if (oldCenter) chat.replaceChild(buyerCenter, oldCenter);
         chat.replaceChild(buyerInfo(), chat.querySelector('aside.info'));
         markBuyer($('buyerList'));
       } else {
         clear(box);
-        box.appendChild(h('div', { class: 'chat wide-info' + (UI.info ? '' : ' info-closed'), 'data-mode': 'buyer', 'data-pane': UI.buyer ? UI.pane : 'list' }, [buyerInbox(), buyerThread(), buyerInfo()]));
+        box.appendChild(h('div', { class: 'chat wide-info' + (isSplit ? ' split-view' : '') + (UI.info ? '' : ' info-closed'), 'data-mode': 'buyer', 'data-chan-mode': UI.chanMode, 'data-pane': UI.buyer ? UI.pane : 'list' }, [buyerInbox(), buyerCenter, buyerInfo()]));
         renderBuyerList();
       }
     } else {
       clear(box);
       if (UI.cust && !model().cust[UI.cust]) UI.cust = null;
       if (!UI.cust && window.innerWidth > 760) UI.cust = model().order[0] || null;
+      syncChanSelection();
       sel = UI.cust;
       var c = UI.cust && model().cust[UI.cust], wide = !!(c && c.buyer_code && buyerByCode(str(c.buyer_code)));   // its buyer card (contracts) wants room
-      box.appendChild(h('div', { class: 'chat' + (wide ? ' wide-info' : '') + (UI.info ? '' : ' info-closed'), 'data-mode': 'chat', 'data-pane': UI.cust ? UI.pane : 'list' }, [inboxPane(), threadPane(), infoPane()]));
+      var chatCenter = isSplit ? chatSplitThreads() : threadPane();
+      box.appendChild(h('div', { class: 'chat' + (isSplit ? ' split-view' : '') + (wide ? ' wide-info' : '') + (UI.info ? '' : ' info-closed'), 'data-mode': 'chat', 'data-chan-mode': UI.chanMode, 'data-pane': (isSplit ? (UI.custWa || UI.custTg) : UI.cust) ? UI.pane : 'list' }, [inboxPane(), chatCenter, infoPane()]));
       renderContacts();
     }
     var sc = $('threadScroll');
     if (sc) {
-      var key = UI.chatMode + ':' + str(sel) + ':' + sc.childNodes.length;
+      var key = UI.chatMode + ':' + UI.chanMode + ':' + str(sel) + ':' + sc.childNodes.length;
       sc.scrollTop = key !== UI.threadKey ? sc.scrollHeight : top;
       UI.threadKey = key;
+    }
+    var scWa = $('threadScroll-whatsapp');
+    if (scWa) {
+      var keyWa = UI.chatMode + ':wa:' + str(buyerMode ? UI.buyer : UI.custWa) + ':' + scWa.childNodes.length;
+      scWa.scrollTop = keyWa !== UI.threadKeyWa ? scWa.scrollHeight : topWa;
+      UI.threadKeyWa = keyWa;
+    }
+    var scTg = $('threadScroll-telegram');
+    if (scTg) {
+      var keyTg = UI.chatMode + ':tg:' + str(buyerMode ? UI.buyer : UI.custTg) + ':' + scTg.childNodes.length;
+      scTg.scrollTop = keyTg !== UI.threadKeyTg ? scTg.scrollHeight : topTg;
+      UI.threadKeyTg = keyTg;
     }
     putPlace(UI.chatMode + ':' + str(sel));
   }
@@ -2725,6 +2948,12 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     arr(b && own(cards, b.code) ? cards[b.code] : null).forEach(function (c) { add(c.customer_id, c.channel, c.buyer_how); });
     return out;
   }
+  function buyerHasChan(b, ch) {
+    if (!b) return false;
+    var cs = buyerCustomers(b);
+    if (cs.some(function (x) { return chanKey(x.channel) === ch; })) return true;
+    return ch === 'whatsapp' ? !!waLink(b) : !!(b.telegram && typeof b.telegram === 'object');
+  }
   function buyerLast(b) {
     var best = null;
     buyerCustomers(b).forEach(function (x) { var t = arr(model().thread[x.customer_id]), m = t[t.length - 1]; if (m && (!best || str(m.at) > str(best.at))) best = m; });
@@ -2732,6 +2961,8 @@ body.role-viewer [data-act="media-preview"] { display: none; }
   }
   /* 찾기: code, name, aliases, country, phone, messenger - a number also without its spaces, hyphens or + */
   function matchBuyer(b, q) {
+    if (UI.chanMode === 'whatsapp' && !buyerHasChan(b, 'whatsapp')) return false;
+    if (UI.chanMode === 'telegram' && !buyerHasChan(b, 'telegram')) return false;
     q = str(q).trim().toLowerCase();
     if (!q) return true;
     if ([b.code, b.name, b.country, b.iso, b.phone, b.messenger].concat(arr(b.aliases)).map(str).join(' ').toLowerCase().indexOf(q) >= 0) return true;
@@ -2772,8 +3003,8 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     return p ? 'https://t.me/+' + p : '';
   }
   function waLink(b) { var p = digitsOf(b && b.whatsapp); return p ? 'https://wa.me/' + p : ''; }
-  function openIn(b) {
-    var t = tgLink(b), w = waLink(b);
+  function openIn(b, chanFilter) {
+    var t = (!chanFilter || chanFilter === 'telegram') ? tgLink(b) : '', w = (!chanFilter || chanFilter === 'whatsapp') ? waLink(b) : '';
     return h('div', { class: 'open-in' }, [
       t ? h('a', { class: 'btn small', href: t, target: '_blank', rel: 'noopener', 'data-open': 'telegram' }, [icon('external'), 'Telegram 에서 열기']) : null,
       w ? h('a', { class: 'btn small', href: w, target: '_blank', rel: 'noopener', 'data-open': 'whatsapp' }, [icon('external'), 'WhatsApp 에서 열기']) : null,
@@ -2823,6 +3054,7 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     return h('section', { class: 'inbox', 'aria-label': '바이어 목록' }, [
       h('div', { class: 'inbox-head' }, [
         h('div', { class: 'inbox-top' }, [h('h2', null, ['바이어', h('span', { class: 'count', text: String(all.length) })]), modeSwitch()]),
+        chanCtrlBar('buyer'),
         h('div', { class: 'search' }, [h('input', { type: 'search', id: 'buyerSearch', placeholder: '코드 · 이름 · 국가 · 전화 · 메신저', 'aria-label': '바이어 찾기', value: UI.bq,
           oninput: function (e) { UI.bq = e.target.value; relist(); } })]),
         h('div', { class: 'sortrow' }, [h('label', { class: 'muted', for: 'buyerSort', text: '정렬' }), sort]),
@@ -2832,7 +3064,7 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     ]);
   }
   /* what the buyer list's rows come out of: the model (new state files), the search, the sort and the day ('오늘' times) */
-  function listKey() { return JSON.stringify([model().id, UI.bq, UI.bsort, todayKey()]); }
+  function listKey() { return JSON.stringify([model().id, UI.bq, UI.bsort, todayKey(), UI.chanMode]); }
   /* the list kept as it is (renderChat): mark the selected buyer's row */
   function markBuyer(ul) {
     UI.bshown = false;
@@ -2877,11 +3109,28 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     ul.appendChild(more);
   }
   function pickBuyer(code) { UI.buyer = code; UI.pane = 'thread'; renderChat(); var ta = $('draftText'); if (ta && !ta.disabled && window.innerWidth > 760) ta.focus({ preventScroll: true }); }
+  function buyerSplitThreads() {
+    return h('div', { class: 'thread-split', 'data-split-view': 'buyer' }, [
+      h('div', { class: 'split-col', 'data-split-pane': 'whatsapp' }, [
+        splitPaneHead('whatsapp', true),
+        buyerThread('whatsapp', true)
+      ]),
+      h('div', { class: 'split-col', 'data-split-pane': 'telegram' }, [
+        splitPaneHead('telegram', true),
+        buyerThread('telegram', true)
+      ])
+    ]);
+  }
   /* the buyer's conversation: the messages of all its linked customers merged by time, each with its channel */
-  function buyerThread() {
+  function buyerThread(chanFilter, inSplit) {
     var b = UI.buyer && buyerByCode(UI.buyer);
-    if (!b) return h('section', { class: 'thread' }, [buyerList().length ? empty('왼쪽에서 바이어를 고르세요') : noBuyers()]);
-    var cs = buyerCustomers(b), chan = Object.create(null), items = [];
+    var sfx = inSplit && chanFilter ? '-' + chanFilter : '';
+    if (!b) return h('section', { class: 'thread', 'data-thread-chan': chanFilter || null }, [buyerList().length ? empty('왼쪽에서 바이어를 고르세요') : noBuyers()]);
+    var cs = buyerCustomers(b).filter(function (x) {
+      if (!chanFilter) return true;
+      var c = model().cust[x.customer_id];
+      return chanKey((c && c.channel) || x.channel) === chanFilter;
+    }), chan = Object.create(null), items = [];
     cs.forEach(function (x) {
       var c = model().cust[x.customer_id];
       chan[x.customer_id] = (c && c.channel) || x.channel;
@@ -2892,18 +3141,24 @@ body.role-viewer [data-act="media-preview"] { display: none; }
       h('button', { type: 'button', class: 'icon-btn mobile-only', 'aria-label': '바이어 목록으로', onclick: function () { UI.pane = 'list'; renderChat(); } }, [icon('back')]),
       avatar({ customer_id: b.code, name: buyerName(b) }),
       h('div', { class: 'who' }, [h('strong', { text: str(b.code), title: str(b.code) }), h('span', { class: 'muted', text: [buyerName(b), buyerCountry(b), cs.length ? '이어진 고객 ' + cs.length + '명' : '이어진 고객 없음'].filter(Boolean).join(' · ') })]),
-      openIn(b),
+      openIn(b, chanFilter),
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': '바이어 정보', title: '바이어 정보', 'aria-pressed': UI.info ? 'true' : 'false', 'data-act': 'info', onclick: function () { UI.info = !UI.info; renderChat(); } }, [icon('panel')])
     ]);
-    var scroll = h('div', { class: 'scroll', id: 'threadScroll', 'aria-live': 'polite' }), lastDay = '';
-    if (!items.length) scroll.appendChild(h('div', { class: 'empty', 'data-empty': 'buyer-thread' }, [h('div', { text: '아직 대화가 없습니다' }), openIn(b)]));
+    var scroll = h('div', { class: 'scroll', id: 'threadScroll' + sfx, 'aria-live': 'polite' }), lastDay = '';
+    if (!items.length) scroll.appendChild(h('div', { class: 'empty', 'data-empty': 'buyer-thread' }, [h('div', { text: chanFilter ? (chanFilter === 'whatsapp' ? 'WhatsApp 대화가 없습니다' : 'Telegram 대화가 없습니다') : '아직 대화가 없습니다' }), openIn(b, chanFilter)]));
     items.forEach(function (it) {
       var k = dayKey(it.at), x = it.x;
       if (k && k !== lastDay) { lastDay = k; scroll.appendChild(h('div', { class: 'day', text: dayLabel(it.at) })); }
       var n = it.t === 'msg' ? msgBubble(x, true) : it.t === 'disp' ? dispBubble(x, chan[str(x.customer_id)]) : it.t === 'inq' ? inqLine(x) : h('div', { class: 'sys' }, [h('span', { text: eventText(x) + ' · ' + actorName(x.actor) + ' · ' + hm(it.at) })]);
       (Array.isArray(n) ? n : [n]).forEach(function (el) { scroll.appendChild(el); });
     });
-    return h('section', { class: 'thread', 'aria-label': str(b.code) + ' 대화', 'data-thread-buyer': b.code }, [head, scroll, buyerComposer(b)]);
+    var comp = chanFilter === 'whatsapp'
+      ? h('div', { class: 'composer', 'data-composer': 'buyer-wa' }, [
+          h('div', { class: 'winline' }, [icon('external'), 'WhatsApp — 바이어 WhatsApp 대화는 연결된 고객 대화창 또는 WhatsApp 에서 열기로 보냅니다']),
+          openIn(b, 'whatsapp')
+        ])
+      : buyerComposer(b);
+    return h('section', { class: 'thread', 'data-thread-chan': chanFilter || null, 'aria-label': str(b.code) + ' 대화', 'data-thread-buyer': b.code }, [head, scroll, comp]);
   }
   /*
    * who gets a buyer's Telegram draft (as the VM picks): the contact's customer, else a Telegram customer linked to the
