@@ -104,6 +104,9 @@ export function versionConfig(service, region) {
   return {
     rewrites: [
       { glob: '/api/**', run: { serviceId: service, region } },
+      { glob: '/webhooks/**', run: { serviceId: 'g9-crm-wa-relay', region } },
+      { glob: '/connect/**', run: { serviceId: 'g9-crm-wa-relay', region } },
+      { glob: '/privacy', run: { serviceId: 'g9-crm-wa-relay', region } },
       { glob: '**', path: '/index.html' },
     ],
     headers: [
