@@ -1,4 +1,4 @@
-# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.12.12)
+# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.12.13)
 
 내부 매입 검토용 — 외부 공유 금지.
 
@@ -10,6 +10,24 @@
 | --- | --- |
 | ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
 | ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
+
+### v0.12.13 — 카카오톡 받기 전용 수신기(꺼진 채 설치) · 대화 2채널 분할 화면 · WhatsApp 연결의 허가 확인 재시도 (2026-11-29 — 0.12.12 위에)
+
+| 반영 | 내용 |
+| --- | --- |
+| 카카오톡 수신기 | `crm kakao-webhook` · `g9-crm-kakao-webhook`(127.0.0.1:8795, 자기 uid, API 키 없음) · caddy `/webhooks/kakao` · DB 계정 `crm_kakao_ingest`(수신함 `crm_kakao_inbox` 에 넣기 · 번호 읽기만). **설치만 되고 꺼져 있음** — `sudo g9crm cred set kakao` 가 비밀 값을 만들고 웹훅 주소를 한 번 보여 준 뒤에 켜짐. 받기만: 워커 · 고객 등록 · 화면 · 발송 없음(`docs/KAKAO_REVIEW.md` §7). 워커가 생기기 전에는 켜지 않기를 권함(수신함을 읽거나 지우는 쪽이 아직 없음) |
+| 대화 · 바이어 탭 | 채널 컨트롤(WhatsApp / Telegram / 2개 분할 / 통합)과 채널별 대화창 분할 화면 — 전용 주소에는 이미 반영돼 있던 것을 키트에 기록 |
+| 전용 주소 | Hosting 이 `/webhooks/**` · `/connect/**` · `/privacy` 를 Cloud Run `g9-crm-wa-relay` 로 넘김 — 이미 반영돼 있던 것을 키트에 기록 |
+| WhatsApp 연결(`wa connect`) | 앱 토큰으로 한 `debug_token` 을 Meta 가 HTTP 오류로 거절하면 받은 토큰 자신으로 한 번 다시 물음. 읽힌 허가 목록은 언제나 적용(빈 목록도). 양쪽 다 거절이고 화면이 계정을 골랐을 때만 확인 없이 진행하고 결과 줄에 `granted=unverified` |
+
+**설치** (Cloud Shell — 이 키트만; 수집기 · MQ VM 은 그대로. 전용 주소는 켠 채):
+
+```bash
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.13.tgz && WEB_MODE=firebase APPROVERS="ariranginternational@gmail.com" WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+```
+
+끝에 `== 완료 — v0.12.13 crm-ok mq-ok`. DB 마이그레이션 `031_kakao_inbox`(0.12.12 가 2026-10-27 판이면 그 뒤에 들어온 `029_marks_ledger` · `030_segments_vehicle_clusters` 도) · 새 DB 계정 `crm_kakao_ingest`(`kakao-ingest-db.env`) · 새 명령 `cred set kakao` · `log kakao-webhook`. `Code.gs` 는 그대로(`crm-0.12.11`)이고 `Index.html` 은 바뀜 — Apps Script 주소를 아직 쓰면 `Index.html` 을 다시 붙여넣기. 확인: `sudo g9crm cred status` 에 `kakao-ingest-db 있음` · `kakao-hook 없음`, `systemctl is-enabled g9-crm-kakao-webhook` 는 `disabled`.
+
 
 ### v0.12.12 — 날짜 없는 탐색: 경매 분석의 0대 답도 norm/ 으로 (2026-10-27 — 0.12.11 위에)
 
@@ -821,15 +839,15 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
    ```bash
    gcloud config set project g9auto
    ```
-2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.12.12.tgz` 를 올립니다.
+2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.12.13.tgz` 를 올립니다.
 3. 풀고 실행
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.12.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.13.tgz && bash g9-crm-kit/cloud/bootstrap.sh
    ```
 4. 10~20분 걸립니다(MQ 3~5분, CRM 5~10분). 설치는 VM 안의 systemd 작업(`g9-mq-setup` · `g9-crm-setup`)으로 돌아서, Cloud Shell 이 끊겨도 계속됩니다. 같은 명령을 다시 실행하면 이어서 봅니다.
 5. 끝에 이렇게 나오면 성공입니다(줄 순서는 bootstrap 그대로, 긴 줄은 `…` 로 줄임 — 그 위의 `== MQ /studio …` 한 줄 명령 2개는 21장).
    ```
-   == 완료 — v0.12.12 crm-ok mq-ok
+   == 완료 — v0.12.13 crm-ok mq-ok
    버킷 이름: g9-crm-data-g9auto   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 …)
    ERP 원장 폴더 공유 대상(뷰어): g9-crm-drive@g9auto.iam.gserviceaccount.com
      ERP 마감 원장(재고관리대장_원장_마감_YYYYMMDD.json)이 있는 Google Drive 폴더를 위 주소에 '뷰어'로 공유 → CRM 가상 머신에서 sudo g9crm erp drive <폴더 URL>
@@ -854,7 +872,7 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
 
 **문의·검색 시험 대역 · X5 를 켜려면** (권장 — 14장 · 16장): 3번 명령 앞에 `AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector` 를 붙입니다.
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.12.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.13.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
 ### PC 의 PowerShell 에서 (선택, v0.8.2)
@@ -885,7 +903,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -Expecte
 | `-Project` · `-Kit` · `-Yes` | 프로젝트(기본 `g9auto`) · 키트 경로 · 확인 질문 없이 |
 
 - 스크립트를 더블클릭하거나 `.\g9crm-install.ps1` 로 바로 실행하면 실행 정책 · '인터넷에서 받은 파일' 표시 때문에 막힐 수 있습니다 — 위처럼 `powershell -NoProfile -ExecutionPolicy Bypass -File …` 로 실행하세요(그 실행에만 적용, PC 설정은 그대로). 명령은 키트와 스크립트를 둔 폴더에서 실행합니다(스크립트가 알려 주는 다시 실행 명령은 전체 경로라 어느 폴더에서나 됨).
-- 키트를 다시 받았는데 브라우저가 `g9-crm-kit-v0.12.12 (1).tgz` 로 저장했으면, 옛 파일을 지우고 새 파일 이름을 `g9-crm-kit-v0.12.12.tgz` 로 바꾸세요(스크립트는 그 이름만 찾음). 스크립트는 폴더에서 버전이 가장 높은 키트를 고릅니다(0.10.0 > 0.9.10 — 글자가 아니라 버전으로 비교).
+- 키트를 다시 받았는데 브라우저가 `g9-crm-kit-v0.12.13 (1).tgz` 로 저장했으면, 옛 파일을 지우고 새 파일 이름을 `g9-crm-kit-v0.12.13.tgz` 로 바꾸세요(스크립트는 그 이름만 찾음). 스크립트는 폴더에서 버전이 가장 높은 키트를 고릅니다(0.10.0 > 0.9.10 — 글자가 아니라 버전으로 비교).
 - 설치 뒤 CRM VM 접속(10장): PowerShell 에서 `gcloud.cmd compute ssh g9-crm --project g9auto --zone asia-northeast3-a --tunnel-through-iap`.
 - 자동 연결(`gcloud cloud-shell`)이 안 되면 `-Manual` 로 같은 설치를 브라우저 Cloud Shell 에서 합니다.
 - 비밀번호 · 토큰은 묻지도 저장하지도 않습니다. Cloud Shell 에 남는 것은 키트 · `g9crm-install-run.sh` · 로그 · 결과 코드뿐입니다.
