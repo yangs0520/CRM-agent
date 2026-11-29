@@ -5501,7 +5501,15 @@ describe("deploy_hosting.mjs against a fake Firebase Hosting API", () => {
       expect(first.code, first.out).toBe(0);
       expect(first.out).toContain("올림 2개");
       const version = JSON.parse(h.calls.find((c) => c.url === "/v1beta1/sites/g9-crm/versions")!.body) as any;
-      expect(version.config.rewrites).toEqual([{ glob: "/api/**", run: { serviceId: "g9-crm-api", region: "asia-northeast3" } }, { glob: "**", path: "/index.html" }]);
+      // the webhook, connect and privacy routes go to the relay (the same public address serves them), ahead of the catch-all
+      const relay = { serviceId: "g9-crm-wa-relay", region: "asia-northeast3" };
+      expect(version.config.rewrites).toEqual([
+        { glob: "/api/**", run: { serviceId: "g9-crm-api", region: "asia-northeast3" } },
+        { glob: "/webhooks/**", run: relay },
+        { glob: "/connect/**", run: relay },
+        { glob: "/privacy", run: relay },
+        { glob: "**", path: "/index.html" },
+      ]);
       expect(version.config.headers[0].headers).toMatchObject({ "Cache-Control": "no-cache", "X-Frame-Options": "SAMEORIGIN", "Cross-Origin-Opener-Policy": "same-origin-allow-popups", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow" });
       expect(version.labels).toEqual({ "deployment-tool": "g9-crm-kit" });
       expect(h.calls.every((c) => c.auth === "Bearer test-access-token-not-real" && c.project === "g9test")).toBe(true);
